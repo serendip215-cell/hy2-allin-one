@@ -942,6 +942,16 @@ class ClientIpAndSortTests(unittest.TestCase):
         saved_clients = self.namespace["subscription_clients_for_user"]("alice")
         self.assertEqual(saved_clients[0]["platform"], "macOS · MacBook Pro")
 
+        # 一键全部重置已导入设备
+        record_sub("bob", "v2rayNG/1.9.10", "198.51.100.88")
+        cleared = self.namespace["reset_all_subscription_clients"]()
+        self.assertEqual(cleared, 2)
+        self.assertEqual(self.namespace["subscription_clients_for_user"]("alice"), [])
+        self.assertEqual(self.namespace["subscription_clients_for_user"]("bob"), [])
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="resetAllSubBtn"', panel)
+        self.assertIn("api/sub-clients/reset-all", panel)
+
         # 方案 B：同时在线设备超限时自动踢下线
         kicked: list[list[str]] = []
         orig_kick = self.namespace["kick_users"]

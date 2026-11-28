@@ -2130,6 +2130,21 @@ def reset_subscription_clients(username: str) -> None:
                 pass
 
 
+def reset_all_subscription_clients() -> int:
+    """清空所有用户的已导入订阅设备记录，返回原本有记录的用户数。"""
+    with _SUB_CLIENTS_LOCK:
+        if not SUB_CLIENTS_FILE.exists():
+            return 0
+        store = read_json(SUB_CLIENTS_FILE, {})
+        cleared = len(store) if isinstance(store, dict) else 0
+        atomic_json(SUB_CLIENTS_FILE, {})
+        try:
+            os.chmod(SUB_CLIENTS_FILE, 0o640)
+        except OSError:
+            pass
+        return cleared
+
+
 def check_subscription_device_limit(
     username: str,
     info: dict[str, Any],
@@ -3594,6 +3609,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/notify/get":
                 self.send_json(200, {"ok": True, "config": load_notify_config()})
+                return
+            if path == "/sub-clients/reset-all":
+                cleared = reset_all_subscription_clients()
+                publish_users_to_panel(load_users(), iso_now())
+                self.send_json(200, {"ok": True, "cleared_users": cleared})
                 return
             if path == "/notify/save":
                 try:

@@ -542,9 +542,10 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
     <div class="drawer-sec">
       <h3>维护</h3>
       <div class="stack">
+        <button id="resetAllSubBtn" class="btn" type="button">全部重置已导入设备</button>
         <button id="restartBtn" class="btn" type="button">重启内核</button>
         <button id="upgradeBtn" class="btn primary" type="button">检查更新</button>
-        <p class="hint">检查更新会拉取 GitHub 最新版并自动重启服务（约 15–30 秒，在线连接会短暂断开）。</p>
+        <p class="hint">改端口或切混淆后可点「全部重置已导入设备」，让所有用户重新拉取订阅；检查更新会自动重启服务（约 15–30 秒）。</p>
       </div>
     </div>
     <div class="drawer-sec">
@@ -2627,6 +2628,17 @@ $("notifyCancel").onclick=closeNotifyModal;
 $("notifySave").onclick=saveNotify;
 $("notifyTest").onclick=testNotify;
 $("notifyModal").addEventListener("click",event=>{if(event.target===$("notifyModal"))closeNotifyModal()});
+$("resetAllSubBtn").onclick=async()=>{
+  if(!confirm("确认清空所有用户的已导入订阅设备记录？\n\n清空后，所有用户都将恢复完整的订阅导入名额。"))return;
+  await runMutate($("resetAllSubBtn"),async()=>{
+    try{
+      const res=await apiPost("api/sub-clients/reset-all",{});
+      setDrawer(false);
+      toast("已重置全部导入设备记录（清空 "+Number((res&&res.cleared_users)||0)+" 个用户）");
+      await load();
+    }catch(error){toast("重置失败："+error.message)}
+  },"正在重置全部导入记录…");
+};
 $("trafficClose").onclick=()=>setTrafficModal(false);
 $("trafficModal").addEventListener("click",event=>{if(event.target===$("trafficModal"))setTrafficModal(false)});
 $("userSearch").addEventListener("input",event=>{
