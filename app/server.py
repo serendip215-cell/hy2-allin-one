@@ -1616,13 +1616,18 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
         isp = str(row.get("isp") or "").strip()
         mobile = bool(row.get("mobile"))
         hosting = bool(row.get("hosting"))
-        # 国内 IP 缺少区/县时，限量补充精确区县与中文运营商
-        if cc == "CN" and not district and cn_enriched < 6:
+        # 国内 IP 优先采用国内库（太平洋 IP 库）的省/市/区县与中文运营商，
+        # 避免海外 ip-api 按 RIR 注册地把运营商跨省调度的基站/家宽 IP 标错省市。
+        if cc == "CN" and cn_enriched < 10:
             detail = fetch_cn_ip_detail(query)
             cn_enriched += 1
+            if detail.get("region"):
+                region = detail["region"]
+            if detail.get("city"):
+                city = detail["city"]
             if detail.get("district"):
                 district = detail["district"]
-            if detail.get("isp") and not normalize_ip_isp(isp):
+            if detail.get("isp"):
                 isp = detail["isp"]
         loc = format_ip_location(
             country_code=cc,

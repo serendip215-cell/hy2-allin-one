@@ -819,6 +819,55 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertEqual(classify("198.51.100.40"), "")
         self.assertIsNone(classify("113.200.174.49"))
 
+    def test_cn_ip_detail_overrides_overseas_province_and_city(self):
+        """国内 IP 优先采信国内库的省/市/区与运营商，避免海外库按 RIR 标错省市。"""
+        fake_batch_payload = json.dumps(
+            [
+                {
+                    "status": "success",
+                    "query": "36.113.181.237",
+                    "country": "中国",
+                    "countryCode": "CN",
+                    "regionName": "浙江",
+                    "city": "杭州",
+                    "district": "",
+                    "isp": "China Telecom",
+                    "mobile": True,
+                    "hosting": False,
+                }
+            ]
+        ).encode("utf-8")
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return fake_batch_payload
+
+        orig_urlopen = self.namespace["urllib"].request.urlopen
+        orig_detail = self.namespace["fetch_cn_ip_detail"]
+        try:
+            self.namespace["urllib"].request.urlopen = lambda req, timeout=2.5: FakeResp()
+            self.namespace["fetch_cn_ip_detail"] = lambda ip, timeout=1.5: {
+                "region": "江苏",
+                "city": "南京",
+                "district": "",
+                "isp": "电信",
+            }
+            resolved = self.namespace["fetch_ip_locations_batch"](["36.113.181.237"])
+        finally:
+            self.namespace["urllib"].request.urlopen = orig_urlopen
+            self.namespace["fetch_cn_ip_detail"] = orig_detail
+
+        self.assertEqual(
+            resolved["36.113.181.237"],
+            "🇨🇳 中国 江苏 南京 · 电信 · 移动网络",
+        )
+
     def test_subscription_client_parsing_recording_and_exposure(self):
         parse = self.namespace["parse_subscription_client"]
         self.assertEqual(parse("ClashMetaForAndroid/2.11.5.Meta"), ("ClashMetaForAndroid", "Android"))
