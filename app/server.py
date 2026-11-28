@@ -836,6 +836,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
 
             client_mode = mode_for_user(username, modes)
             recent_ips = client_ips_for_user(state, username)
+            latest_ip = recent_ips[0]["ip"] if recent_ips else ""
             output_users.append(
                 {
                     "username": username,
@@ -847,7 +848,8 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     "total": user_state["month_tx"] + user_state["month_rx"],
                     "lifetime_total": user_state["lifetime_tx"] + user_state["lifetime_rx"],
                     "last_active": user_state["last_active"],
-                    "client_ip": recent_ips[0]["ip"] if recent_ips else "",
+                    "client_ip": latest_ip,
+                    "client_location": cached_ip_location(latest_ip),
                     "mode": mode_label(client_mode),
                     "max_sub_devices": user_max_sub_devices(info),
                     "max_online_devices": user_max_online_devices(info),
@@ -2040,6 +2042,23 @@ def cached_connect_log_lines(max_age: float = LOG_CACHE_TTL) -> list[str]:
     return lines
 
 
+def cached_ip_location(ip: str) -> str:
+    """只读内存缓存的 IP 归属地，绝不触发网络请求（供主列表快速展示）。"""
+    text = str(ip or "").strip()
+    if not text:
+        return ""
+    local_label = classify_non_global_ip(text)
+    if local_label is not None:
+        return local_label
+    with _IP_GEO_LOCK:
+        cached = _IP_GEO_CACHE.get(text)
+    if cached is not None:
+        loc, stamp = cached
+        if loc and time.time() - stamp < IP_GEO_CACHE_TTL:
+            return loc
+    return ""
+
+
 def schedule_ip_geo_warmup(ips: list[str]) -> None:
     """后台预热未命中的公网 IP 归属地，不阻塞 collect() 或 HTTP 响应。"""
     now = time.time()
@@ -2271,6 +2290,12 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
                 "lifetime_total": int(prev.get("lifetime_total") or 0) if kept else 0,
                 "last_active": str(prev.get("last_active") or "从未") if kept else "从未",
                 "client_ip": str(prev.get("client_ip") or "") if kept else "",
+                "client_location": (
+                    cached_ip_location(str(prev.get("client_ip") or ""))
+                    or str(prev.get("client_location") or "")
+                )
+                if kept
+                else "",
                 "mode": str(prev.get("mode") or "BBR 自动估速") if kept else "BBR 自动估速",
                 "max_sub_devices": user_max_sub_devices(info),
                 "max_online_devices": user_max_online_devices(info),

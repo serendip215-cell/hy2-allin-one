@@ -118,6 +118,10 @@ tr.disabled td{opacity:.55}
 .status-dot{display:inline-flex;align-items:center;gap:6px}
 .status-dot.on{color:var(--accent)}.status-dot.ban{color:var(--bad)}.status-dot.off{color:var(--faint)}
 .status-active{font-size:13px;color:var(--faint);font-family:var(--mono)}
+.status-loc{font-size:12px;color:var(--muted);white-space:nowrap}
+.user-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.user-search{width:170px;padding:5px 9px;font-size:13px;font-family:var(--font)}
+.btn.toggle-on{border-color:var(--accent);color:var(--accent);background:var(--surface-2)}
 .ops{position:relative;text-align:right}
 .menu-btn{width:28px;height:28px;border-radius:4px;border:1px solid transparent;background:transparent;
   cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;color:var(--muted)}
@@ -458,7 +462,11 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
     <section class="section">
       <div class="section-h">
         <h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>用户</h2>
-        <span id="userSummary" class="hint"></span>
+        <div class="user-tools">
+          <input id="userSearch" class="input user-search" type="search" placeholder="搜索用户 / 备注 / IP" autocomplete="off">
+          <button id="userOnlineOnly" class="btn" type="button" aria-pressed="false">仅看在线</button>
+          <span id="userSummary" class="hint"></span>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -2218,14 +2226,26 @@ function menuSubItem(text, handler, icon){
   return node;
 }
 
+let userSearchQuery="";
+let userOnlineOnly=false;
 function renderUsers(users){
   if(users)userList=users;
   const root=$("users");clearNode(root);
-  const list=sortedRows(userList,userSort);
+  const query=userSearchQuery.trim().toLowerCase();
+  const filtered=userList.filter(user=>{
+    if(userOnlineOnly&&(user.disabled||!Number(user.online||0)))return false;
+    if(!query)return true;
+    const hay=[user.username,user.note,user.client_ip,user.client_location].join(" ").toLowerCase();
+    return hay.includes(query);
+  });
+  const list=sortedRows(filtered,userSort);
   markSort(document.querySelector(".table-wrap table"),userSort);
-  $("userSummary").textContent=list.length+" 个账号 · 点表头排序";
+  $("userSummary").textContent=(query||userOnlineOnly)
+    ?("匹配 "+list.length+" / "+userList.length+" 个账号")
+    :(list.length+" 个账号 · 点表头排序");
   if(!list.length){
-    root.append(el("tr",{},el("td",{colSpan:8,className:"hint",text:"暂无用户。打开右上角菜单添加。"})));
+    const emptyText=userList.length?"没有匹配的用户":"暂无用户。打开右上角菜单添加。";
+    root.append(el("tr",{},el("td",{colSpan:8,className:"hint",text:emptyText})));
     return;
   }
   list.forEach(user=>{
@@ -2236,7 +2256,12 @@ function renderUsers(users){
       el("span",{className:"status-dot "+statusClass,text:statusText}),
       el("span",{className:"status-active",text:"最后 "+formatActive(user.last_active)})
     ];
-    if(user.client_ip)statusKids.push(el("span",{className:"status-active",text:"客户端 "+user.client_ip}));
+    if(user.client_ip){
+      statusKids.push(el("span",{className:"status-active",text:"客户端 "+user.client_ip}));
+      if(user.client_location){
+        statusKids.push(el("span",{className:"status-loc",text:user.client_location}));
+      }
+    }
     const statusCell=el("div",{className:"status-cell"},...statusKids);
     const menu=el("div",{className:"menu"});
     const btn=el("button",{className:"menu-btn",type:"button",title:"操作"});
@@ -2482,6 +2507,16 @@ $("limitResetSub").onclick=()=>saveLimits(true);
 $("limitModal").addEventListener("click",event=>{if(event.target===$("limitModal"))setLimitModal(false)});
 $("trafficClose").onclick=()=>setTrafficModal(false);
 $("trafficModal").addEventListener("click",event=>{if(event.target===$("trafficModal"))setTrafficModal(false)});
+$("userSearch").addEventListener("input",event=>{
+  userSearchQuery=String(event.target.value||"");
+  renderUsers();
+});
+$("userOnlineOnly").onclick=()=>{
+  userOnlineOnly=!userOnlineOnly;
+  $("userOnlineOnly").classList.toggle("toggle-on",userOnlineOnly);
+  $("userOnlineOnly").setAttribute("aria-pressed",userOnlineOnly?"true":"false");
+  renderUsers();
+};
 bindSortHeaders(document.querySelector(".table-wrap table"),userSort,()=>renderUsers());
 bindSortHeaders($("trafficLiveTable"),liveSort,renderLiveRows);
 bindSortHeaders($("trafficSiteTable"),siteSort,renderSiteRows);

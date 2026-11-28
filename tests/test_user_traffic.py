@@ -967,6 +967,23 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertEqual(second, ["line-a"])
         self.assertEqual(len(calls), 1)
 
+    def test_cached_ip_location_and_main_table_filters(self):
+        self.namespace["_IP_GEO_CACHE"].clear()
+        self.assertEqual(self.namespace["cached_ip_location"]("192.168.1.9"), "局域网")
+        self.assertEqual(self.namespace["cached_ip_location"]("113.200.174.49"), "")
+        self.namespace["_IP_GEO_CACHE"]["113.200.174.49"] = (
+            "🇨🇳 中国 陕西 西安 · 联通 · 家宽",
+            self.namespace["time"].time(),
+        )
+        self.assertEqual(
+            self.namespace["cached_ip_location"]("113.200.174.49"),
+            "🇨🇳 中国 陕西 西安 · 联通 · 家宽",
+        )
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="userSearch"', panel)
+        self.assertIn('id="userOnlineOnly"', panel)
+        self.assertIn("user.client_location", panel)
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []
