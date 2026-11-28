@@ -801,7 +801,7 @@ class ClientIpAndSortTests(unittest.TestCase):
         )
         self.assertEqual(
             fmt("CN", "中国", "浙江", "杭州", "", "China Telecom", mobile=True),
-            "🇨🇳 中国 浙江 杭州 · 电信 · 移动网络",
+            "🇨🇳 中国 浙江 杭州 · 电信 · 蜂窝",
         )
         # 省市同名或国家城市同名时自动去重，机房/云厂商自动标注
         self.assertEqual(
@@ -865,7 +865,7 @@ class ClientIpAndSortTests(unittest.TestCase):
 
         self.assertEqual(
             resolved["36.113.181.237"],
-            "🇨🇳 中国 江苏 南京 · 电信 · 移动网络",
+            "🇨🇳 中国 江苏 南京 · 电信 · 蜂窝",
         )
 
     def test_subscription_client_parsing_recording_and_exposure(self):

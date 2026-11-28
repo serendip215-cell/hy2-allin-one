@@ -1512,7 +1512,7 @@ def classify_ip_network_type(
     hosting: bool = False,
 ) -> str:
     if mobile:
-        return "移动网络"
+        return "蜂窝"
     if hosting or isp_label in _HOSTING_ISPS:
         return "机房"
     if str(country_code or "").upper() == "CN" and isp_label in _CN_RESIDENTIAL_ISPS:
