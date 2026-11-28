@@ -928,24 +928,28 @@ function closeMenus(){
     openMenu.classList.remove("open");
     const btn=openMenu._btn;
     if(btn)btn.classList.remove("open");
-    openMenu.style.top="";openMenu.style.bottom="";openMenu.style.left="";openMenu.style.right="";
+    openMenu.style.top="";openMenu.style.bottom="";openMenu.style.left="";openMenu.style.right="";openMenu.style.maxHeight="";
     openMenu=null;
   }
 }
 function positionMenu(menu,btn){
   const r=btn.getBoundingClientRect();
+  menu.style.maxHeight="";
   const width=Math.max(menu.offsetWidth||168,168);
   const left=Math.min(Math.max(8,r.right-width),window.innerWidth-width-8);
   menu.style.left=left+"px";
   menu.style.right="auto";
-  const spaceBelow=window.innerHeight-r.bottom;
-  const spaceAbove=r.top;
-  if(spaceBelow<300&&spaceAbove>spaceBelow){
+  const menuHeight=Math.max(menu.scrollHeight||0,menu.offsetHeight||0,420);
+  const spaceBelow=window.innerHeight-r.bottom-12;
+  const spaceAbove=r.top-12;
+  if(spaceBelow<menuHeight&&spaceAbove>spaceBelow){
     menu.style.top="auto";
     menu.style.bottom=(window.innerHeight-r.top+4)+"px";
+    menu.style.maxHeight=Math.max(160,Math.floor(spaceAbove))+"px";
   }else{
     menu.style.bottom="auto";
     menu.style.top=(r.bottom+4)+"px";
+    menu.style.maxHeight=Math.max(160,Math.floor(spaceBelow))+"px";
   }
 }
 function setDrawer(open){
