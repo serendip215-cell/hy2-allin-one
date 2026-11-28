@@ -649,9 +649,21 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         <div class="traffic-insights">
           <div class="traffic-tile traffic-stat">
             <div class="label">白天 / 夜间</div>
-            <div id="trafficDayNightVal" class="value">--</div>
-            <div id="trafficDayNightHint" class="hint">白天按 07:00–23:00 计</div>
-            <div class="track"><i id="trafficDayNightFill" class="fill" style="width:0"></i></div>
+            <div class="stat-pair">
+              <div class="week-card">
+                <div class="label">白天 (07–23)</div>
+                <div id="trafficDayNightVal" class="value">--</div>
+                <div class="track"><i id="trafficDayNightFill" class="fill" style="width:0"></i></div>
+                <div id="trafficDayPct" class="hint">--</div>
+              </div>
+              <div class="week-card">
+                <div class="label">夜间 (23–07)</div>
+                <div id="trafficNightVal" class="value">--</div>
+                <div class="track"><i id="trafficNightFill" class="fill" style="width:0"></i></div>
+                <div id="trafficNightPct" class="hint">--</div>
+              </div>
+            </div>
+            <p id="trafficDayNightHint" class="hint" style="margin-top:8px">白天按 07:00–23:00 计</p>
           </div>
           <div class="traffic-tile traffic-stat">
             <div class="label">工作日 / 周末</div>
@@ -1086,6 +1098,11 @@ async function openTraffic(username){
   if($("trafficSessionAvg")){$("trafficSessionAvg").textContent="--";$("trafficSessionExtra").textContent="--"}
   if($("trafficDayShare")){$("trafficDayShare").textContent="--";$("trafficDayShareExtra").textContent="07:00–23:00"}
   if($("trafficDayNightVal"))$("trafficDayNightVal").textContent="--";
+  if($("trafficNightVal"))$("trafficNightVal").textContent="--";
+  if($("trafficDayPct"))$("trafficDayPct").textContent="--";
+  if($("trafficNightPct"))$("trafficNightPct").textContent="--";
+  if($("trafficDayNightFill"))$("trafficDayNightFill").style.width="0";
+  if($("trafficNightFill"))$("trafficNightFill").style.width="0";
   if($("trafficLastSession"))$("trafficLastSession").textContent="--";
   if($("trafficSessionCount"))$("trafficSessionCount").textContent="--";
   $("trafficEgressLine").textContent="出口 IP：--";
@@ -1383,16 +1400,22 @@ function renderDayNight(hourTotals,hasSeries){
     if(hour>=7&&hour<23)dayBytes+=value;else nightBytes+=value;
   });
   const total=dayBytes+nightBytes;
+  const maxPart=Math.max(1,dayBytes,nightBytes);
   const dayPct=total?Math.round(dayBytes/total*100):0;
+  const nightPct=total?(100-dayPct):0;
   if($("trafficDayShare"))$("trafficDayShare").textContent=total?dayPct+"%":"--";
   if($("trafficDayShareExtra"))$("trafficDayShareExtra").textContent=total?("白天 "+bytes(dayBytes)+" · 夜间 "+bytes(nightBytes)):"07:00–23:00";
-  if($("trafficDayNightVal"))$("trafficDayNightVal").textContent=total?("白天 "+dayPct+"%"):"--";
+  if($("trafficDayNightVal"))$("trafficDayNightVal").textContent=hasSeries&&total?bytes(dayBytes):"--";
+  if($("trafficNightVal"))$("trafficNightVal").textContent=hasSeries&&total?bytes(nightBytes):"--";
+  if($("trafficDayPct"))$("trafficDayPct").textContent=hasSeries&&total?dayPct+"%":"--";
+  if($("trafficNightPct"))$("trafficNightPct").textContent=hasSeries&&total?nightPct+"%":"--";
+  if($("trafficDayNightFill"))$("trafficDayNightFill").style.width=(hasSeries&&total?Math.round(dayBytes/maxPart*100):0)+"%";
+  if($("trafficNightFill"))$("trafficNightFill").style.width=(hasSeries&&total?Math.round(nightBytes/maxPart*100):0)+"%";
   if($("trafficDayNightHint")){
     $("trafficDayNightHint").textContent=hasSeries&&total
-      ?(dayPct>=55?"白天更忙 · 夜间 "+bytes(nightBytes):dayPct<=45?"夜间更忙 · 白天 "+bytes(dayBytes):"白天和夜间差不多")
-      :"白天按 07:00–23:00 计";
+      ?(dayPct>=55?"白天更忙，占比 "+dayPct+"%（07:00–23:00）。":dayPct<=45?"夜间更忙，占比 "+nightPct+"%（23:00–07:00）。":"白天和夜间用量差不多。")
+      :"白天按 07:00–23:00 计。";
   }
-  if($("trafficDayNightFill"))$("trafficDayNightFill").style.width=(total?dayPct:0)+"%";
 }
 function renderDestinations(data){
   const ip=String(data.egress_ip||"").trim()||"--";
