@@ -2273,13 +2273,13 @@ function renderUsers(users){
     const maxSub=Number(user.max_sub_devices||0);
     const maxOn=Number(user.max_online_devices||0);
     const limitParts=[];
-    if(maxSub>0)limitParts.push("导"+maxSub);
-    if(maxOn>0)limitParts.push("在"+maxOn);
+    if(maxSub>0)limitParts.push("导入 "+maxSub);
+    if(maxOn>0)limitParts.push("在线 "+maxOn);
     const limitTag=limitParts.length
       ?el("span",{
           className:"limit-badge",
           title:"设备限制："+(maxSub>0?"最多导入 "+maxSub+" 台":"导入不限")+" · "+(maxOn>0?"最多同时在线 "+maxOn+" 台":"在线不限"),
-          text:"限 "+limitParts.join("/")
+          text:limitParts.join(" / ")
         })
       :null;
     const nameCell=el("div",{className:"user-cell"},
