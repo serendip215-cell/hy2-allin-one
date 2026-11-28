@@ -2369,8 +2369,11 @@ def dispatch_notification(
             raise ValueError("请至少填写一个通知渠道（Bark / Telegram / Webhook）")
         if errors and not sent:
             raise RuntimeError("；".join(errors))
-    elif errors:
-        print(f"[hy2-aio] notify error: {'; '.join(errors)}", flush=True)
+    else:
+        if sent:
+            print(f"[hy2-aio] notify sent ({', '.join(sent)}): {title}", flush=True)
+        if errors:
+            print(f"[hy2-aio] notify error: {'; '.join(errors)}", flush=True)
     return sent
 
 
@@ -3252,11 +3255,16 @@ class Handler(BaseHTTPRequestHandler):
                 platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
                 dev_desc = f"{client_name} / {platform}" if platform else client_name
                 dedup_id = hwid_info["hwid"] or subscription_ip_key(req_ip)
+                print(
+                    f"[hy2-aio] sub_limit blocked: user={username} dev={dev_desc} ip={req_ip}",
+                    flush=True,
+                )
                 notify_event(
                     "device_limit",
                     f"sub_limit:{username}:{dev_desc}:{dedup_id}",
                     "HY2 订阅导入被拒",
                     f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc} · {req_ip}）拉取订阅。",
+                    cooldown=60.0,
                 )
                 body_err = json.dumps({"ok": False, "error": limit_error}, ensure_ascii=False).encode("utf-8")
                 self.send_response(403)
