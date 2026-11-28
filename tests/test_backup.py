@@ -93,6 +93,24 @@ class BackupTests(unittest.TestCase):
         self.assertIn("etc/hy2-aio/config.env", command)
         self.assertEqual([], list(self.namespace["BACKUP_DIR"].glob("*")))
 
+    def test_enosys_tar_falls_back_to_python_tarfile(self):
+        def enosys_tar(args, **_kwargs):
+            return SimpleNamespace(
+                returncode=2,
+                stderr=(
+                    "tar: var/lib/hy2-aio/state.json: Cannot stat: Function not implemented\n"
+                    "tar: Exiting with failure status due to previous errors\n"
+                ),
+            )
+
+        with mock.patch.object(self.namespace["subprocess"], "run", enosys_tar):
+            backup = self.namespace["create_backup"](force=True)
+        self.assertTrue(backup.exists())
+        with tarfile.open(backup, "r:gz") as archive:
+            members = set(archive.getnames())
+        self.assertIn("etc/hy2-aio/config.env", members)
+        self.assertIn("etc/hysteria/server.key", members)
+
     def test_tar_error_message_prefers_real_cause_over_generic_footer(self):
         message = self.namespace["tar_error_message"](
             "tar: etc/caddy/Caddyfile: Cannot open: Permission denied\n"

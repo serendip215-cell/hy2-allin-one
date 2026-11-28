@@ -20,6 +20,7 @@ import time
 import uuid
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -804,7 +805,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
         output_users: list[dict[str, Any]] = []
         timestamp = iso_now()
         remember_user_streams(state, stream_dump, timestamp)
-        log_lines = hysteria_connect_log_lines()
+        log_lines = cached_connect_log_lines(max_age=0.0)
         remember_client_ips(state, stream_dump, log_lines, timestamp)
         remember_log_destinations(state, log_lines, timestamp)
 
@@ -856,6 +857,19 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
 
         if not hy2_is_off() and online:
             enforce_online_device_limits(users, online, env.get("API_SECRET", ""))
+
+        # 后台预热公网 IP 归属地缓存，避免点开「流量分析」时首次冷查询卡顿
+        warmup_ips: list[str] = []
+        pub_ip = str(env.get("PUBLIC_IP") or "").strip()
+        if pub_ip:
+            warmup_ips.append(pub_ip)
+        for username in users:
+            for item in client_ips_for_user(state, username):
+                warmup_ips.append(item["ip"])
+            for item in subscription_clients_for_user(username):
+                if item.get("ip"):
+                    warmup_ips.append(item["ip"])
+        schedule_ip_geo_warmup(warmup_ips)
 
         drop_stale_user_state(state, users)
 
@@ -1606,8 +1620,8 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
         return {}
     if not isinstance(rows, list):
         return {}
-    resolved: dict[str, str] = {}
-    cn_enriched = 0
+    parsed_rows: list[dict[str, Any]] = []
+    cn_targets: list[str] = []
     for row in rows:
         if not isinstance(row, dict) or row.get("status") != "success":
             continue
@@ -1615,18 +1629,45 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
         if not query:
             continue
         cc = str(row.get("countryCode") or "").strip().upper()
-        country = str(row.get("country") or "").strip()
-        region = str(row.get("regionName") or "").strip()
-        city = str(row.get("city") or "").strip()
-        district = str(row.get("district") or "").strip()
-        isp = str(row.get("isp") or "").strip()
-        mobile = bool(row.get("mobile"))
-        hosting = bool(row.get("hosting"))
-        # 国内 IP 优先采用国内库（太平洋 IP 库）的省/市/区县与中文运营商，
-        # 避免海外 ip-api 按 RIR 注册地把运营商跨省调度的基站/家宽 IP 标错省市。
-        if cc == "CN" and cn_enriched < 10:
-            detail = fetch_cn_ip_detail(query)
-            cn_enriched += 1
+        parsed_rows.append(
+            {
+                "query": query,
+                "cc": cc,
+                "country": str(row.get("country") or "").strip(),
+                "region": str(row.get("regionName") or "").strip(),
+                "city": str(row.get("city") or "").strip(),
+                "district": str(row.get("district") or "").strip(),
+                "isp": str(row.get("isp") or "").strip(),
+                "mobile": bool(row.get("mobile")),
+                "hosting": bool(row.get("hosting")),
+            }
+        )
+        if cc == "CN" and len(cn_targets) < 10 and query not in cn_targets:
+            cn_targets.append(query)
+
+    # 国内 IP 并发补查国内库（太平洋 IP 库），避免串行阻塞拖慢「流量分析」弹窗
+    cn_details: dict[str, dict[str, str]] = {}
+    if cn_targets:
+        if len(cn_targets) == 1:
+            cn_details[cn_targets[0]] = fetch_cn_ip_detail(cn_targets[0])
+        else:
+            with ThreadPoolExecutor(max_workers=min(6, len(cn_targets))) as pool:
+                futures = {pool.submit(fetch_cn_ip_detail, ip): ip for ip in cn_targets}
+                for fut, ip in futures.items():
+                    try:
+                        cn_details[ip] = fut.result(timeout=2.0) or {}
+                    except Exception:
+                        cn_details[ip] = {}
+
+    resolved: dict[str, str] = {}
+    for item in parsed_rows:
+        query = item["query"]
+        region = item["region"]
+        city = item["city"]
+        district = item["district"]
+        isp = item["isp"]
+        detail = cn_details.get(query)
+        if detail:
             if detail.get("region"):
                 region = detail["region"]
             if detail.get("city"):
@@ -1636,14 +1677,14 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
             if detail.get("isp"):
                 isp = detail["isp"]
         loc = format_ip_location(
-            country_code=cc,
-            country=country,
+            country_code=item["cc"],
+            country=item["country"],
             region=region,
             city=city,
             district=district,
             isp=isp,
-            mobile=mobile,
-            hosting=hosting,
+            mobile=item["mobile"],
+            hosting=item["hosting"],
         )
         if loc:
             resolved[query] = loc
@@ -1978,6 +2019,57 @@ def lookup_ip_locations(ips: list[str]) -> dict[str, str]:
     return result
 
 
+_LOG_CACHE_LOCK = threading.Lock()
+_LOG_CACHE_LINES: list[str] = []
+_LOG_CACHE_AT = 0.0
+LOG_CACHE_TTL = 15.0
+
+
+def cached_connect_log_lines(max_age: float = LOG_CACHE_TTL) -> list[str]:
+    """短时缓存 journalctl 连接日志，避免切换用户看流量分析时反复起子进程。"""
+    global _LOG_CACHE_LINES, _LOG_CACHE_AT
+    now = time.time()
+    if max_age > 0:
+        with _LOG_CACHE_LOCK:
+            if _LOG_CACHE_AT > 0 and now - _LOG_CACHE_AT < max_age:
+                return list(_LOG_CACHE_LINES)
+    lines = hysteria_connect_log_lines()
+    with _LOG_CACHE_LOCK:
+        _LOG_CACHE_LINES = list(lines)
+        _LOG_CACHE_AT = time.time()
+    return lines
+
+
+def schedule_ip_geo_warmup(ips: list[str]) -> None:
+    """后台预热未命中的公网 IP 归属地，不阻塞 collect() 或 HTTP 响应。"""
+    now = time.time()
+    todo: list[str] = []
+    seen: set[str] = set()
+    for raw in ips:
+        ip = str(raw or "").strip()
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        if classify_non_global_ip(ip) is not None:
+            continue
+        with _IP_GEO_LOCK:
+            cached = _IP_GEO_CACHE.get(ip)
+        if cached is not None:
+            loc, stamp = cached
+            ttl = IP_GEO_CACHE_TTL if loc else IP_GEO_FAILURE_TTL
+            if now - stamp < ttl:
+                continue
+        todo.append(ip)
+    if not todo:
+        return
+    threading.Thread(
+        target=lookup_ip_locations,
+        args=(todo,),
+        daemon=True,
+        name="hy2-aio-geo-warmup",
+    ).start()
+
+
 def user_traffic_analysis(username: str) -> dict[str, Any]:
     username = str(username or "").strip()
     if not USERNAME_PATTERN.fullmatch(username):
@@ -2035,7 +2127,7 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
             if not row.get("client"):
                 row["client"] = fallback["ip"]
                 row["client_port"] = fallback.get("port") or ""
-    sessions = session_stats_from_logs(hysteria_connect_log_lines(), username)
+    sessions = session_stats_from_logs(cached_connect_log_lines(), username)
     by_ip = sessions.pop("by_ip", {}) if isinstance(sessions, dict) else {}
     if isinstance(by_ip, dict):
         for item in client_ips:

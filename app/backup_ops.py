@@ -87,6 +87,22 @@ def backup_retention_days(env: dict[str, str]) -> int:
     return max(1, min(days, 3650))
 
 
+def _write_python_tar_gz(
+    destination: Path, backup_root: Path, include: Iterable[str]
+) -> None:
+    """外部 tar 在部分容器/沙箱内核下会触发 ENOSYS（Function not implemented），用内置 tarfile 兜底。"""
+    with tarfile.open(destination, "w:gz") as archive:
+        for relative in include:
+            source = backup_root / relative
+            if source.is_file():
+                archive.add(source, arcname=relative, recursive=False)
+
+
+def _should_fallback_to_python_tar(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return "function not implemented" in text or "enosys" in text
+
+
 def create_backup(
     *,
     backup_root: Path,
@@ -132,27 +148,39 @@ def create_backup(
             include = backup_include_list(backup_root, required, optional)
             temporary = Path(str(backup) + ".tmp")
             try:
-                result = runner(
-                    ["tar", "-czf", str(temporary), "-C", str(backup_root), *include],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    check=False,
-                )
-                if result.returncode != 0:
-                    message = tar_error_message(result.stderr, result.returncode)
-                    archive_ok = (
-                        result.returncode == 1
-                        and temporary.exists()
-                        and temporary.stat().st_size > 0
+                fallback_used = False
+                try:
+                    result = runner(
+                        ["tar", "-czf", str(temporary), "-C", str(backup_root), *include],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        check=False,
                     )
-                    if archive_ok:
-                        try:
-                            check_archive(temporary)
-                        except RuntimeError as error:
-                            raise RuntimeError(f"备份创建失败：{message}") from error
+                except FileNotFoundError:
+                    _write_python_tar_gz(temporary, backup_root, include)
+                    fallback_used = True
+                    result = None
+                if not fallback_used and result is not None and result.returncode != 0:
+                    if _should_fallback_to_python_tar(result.stderr):
+                        if temporary.exists():
+                            temporary.unlink()
+                        _write_python_tar_gz(temporary, backup_root, include)
+                        fallback_used = True
                     else:
-                        raise RuntimeError(f"备份创建失败：{message}")
+                        message = tar_error_message(result.stderr, result.returncode)
+                        archive_ok = (
+                            result.returncode == 1
+                            and temporary.exists()
+                            and temporary.stat().st_size > 0
+                        )
+                        if archive_ok:
+                            try:
+                                check_archive(temporary)
+                            except RuntimeError as error:
+                                raise RuntimeError(f"备份创建失败：{message}") from error
+                        else:
+                            raise RuntimeError(f"备份创建失败：{message}")
                 if not temporary.exists() or temporary.stat().st_size == 0:
                     raise RuntimeError("备份创建失败：未生成有效归档")
                 check_archive(temporary)

@@ -952,6 +952,21 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn("api/user/limits", panel)
         self.assertIn("设备限制", panel)
 
+    def test_cached_connect_log_lines_avoids_repeated_journalctl(self):
+        calls = []
+        orig = self.namespace["hysteria_connect_log_lines"]
+        try:
+            self.namespace["_LOG_CACHE_AT"] = 0.0
+            self.namespace["_LOG_CACHE_LINES"] = []
+            self.namespace["hysteria_connect_log_lines"] = lambda: (calls.append(1) or ["line-a"])
+            first = self.namespace["cached_connect_log_lines"](max_age=15.0)
+            second = self.namespace["cached_connect_log_lines"](max_age=15.0)
+        finally:
+            self.namespace["hysteria_connect_log_lines"] = orig
+        self.assertEqual(first, ["line-a"])
+        self.assertEqual(second, ["line-a"])
+        self.assertEqual(len(calls), 1)
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []
