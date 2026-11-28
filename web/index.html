@@ -213,7 +213,7 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .traffic-tile{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
 .chart-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 12px}
 .chart-grid .span-2{grid-column:span 2}
-.traffic-board{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:12px;margin:0 0 12px}
+.traffic-board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:12px;margin:0 0 12px;align-items:stretch}
 .traffic-tables{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:12px;margin-top:12px}
 .traffic-tables .dest-wrap{max-height:min(46vh,460px)}
 .traffic-insights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 12px;align-items:stretch}
@@ -283,13 +283,13 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .traffic-charts.hide{display:none}
 .traffic-egress{margin:0;padding:0;border:0;background:transparent;font-size:13px}
 .traffic-egress div+div{margin-top:6px}
-.client-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:10px}
-.client-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2)}
+.client-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:8px;margin-top:10px;align-items:stretch}
+.client-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);display:flex;flex-direction:column}
 .client-card .ip{font-weight:700;font-size:13px}
-.client-card .loc{font-size:13px;color:var(--muted);margin-top:3px;word-break:break-word}
+.client-card .loc{font-size:12.5px;color:var(--muted);margin-top:4px;word-break:break-word}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
-.client-card .meta{font-size:13px;color:var(--faint);margin-top:4px}
+.client-card .meta{font-size:12.5px;color:var(--faint);margin-top:auto;padding-top:6px}
 .sub-clients{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .sub-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface-2);font-size:12.5px;color:var(--text)}
 .sub-pill .plat{color:var(--accent);font-weight:600}
