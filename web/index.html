@@ -290,9 +290,10 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
 .client-card .meta{font-size:12.5px;color:var(--faint);margin-top:auto;padding-top:6px}
-.sub-clients{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;line-height:1.5}
-.sub-clients .sub-title{font-size:13px;color:var(--muted)}
-.sub-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;line-height:1.5;color:var(--text)}
+.sub-clients{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:6px;line-height:1.5;min-width:0}
+.sub-clients .sub-title{font-size:13px;color:var(--text);flex:none}
+.sub-clients .sub-empty{font-size:13px;color:var(--muted)}
+.sub-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;line-height:1.5;color:var(--text);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 .sub-pill .plat{color:var(--accent);font-weight:600}
 .sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:11.5px}
 .week-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;flex:1}
@@ -1487,7 +1488,10 @@ function renderSubClients(list){
   if(!root)return;
   clearNode(root);
   if(!list||!list.length){
-    root.append(el("span",{className:"sub-title",text:"订阅设备：更新一次订阅后自动识别"}));
+    root.append(
+      el("span",{className:"sub-title",text:"订阅设备："}),
+      el("span",{className:"sub-empty",text:"更新一次订阅后自动识别"})
+    );
     return;
   }
   root.append(el("span",{className:"sub-title",text:"订阅设备："}));
