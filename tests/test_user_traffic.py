@@ -1048,6 +1048,35 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn("api/notify/save", panel)
         self.assertIn("api/notify/test", panel)
 
+    def test_per_user_monthly_traffic_quota_and_auto_restore(self):
+        parse_gb = self.namespace["parse_monthly_gb_limit"]
+        self.assertEqual(parse_gb(""), 0)
+        self.assertEqual(parse_gb("50"), 50)
+        self.assertEqual(parse_gb("12.5"), 12.5)
+        for bad in (-1, 100001, "abc", True, float("inf")):
+            with self.assertRaises(ValueError):
+                parse_gb(bad)
+
+        users = {
+            "alice": {"max_monthly_gb": 10, "disabled": False},
+            "bob": {"max_monthly_gb": 10, "disabled": False},
+            "carol": {"max_monthly_gb": 10, "disabled": True, "quota_disabled": True},
+            "dave": {"max_monthly_gb": 10, "disabled": True, "quota_disabled": False},
+        }
+        output_users = [
+            {"username": "alice", "total": 10_500_000_000},  # 超额 -> 自动禁用
+            {"username": "bob", "total": 5_000_000_000},     # 未超额
+            {"username": "carol", "total": 0},               # 次月清零 -> 自动恢复
+            {"username": "dave", "total": 0},                # 手动禁用 -> 不恢复
+        ]
+        exceeded, restore = self.namespace["evaluate_user_traffic_quotas"](users, output_users)
+        self.assertEqual(exceeded, [("alice", 10)])
+        self.assertEqual(restore, ["carol"])
+
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="limitTrafficInput"', panel)
+        self.assertIn("max_monthly_gb", panel)
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []

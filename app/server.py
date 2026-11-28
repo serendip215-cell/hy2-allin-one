@@ -838,6 +838,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
             client_mode = mode_for_user(username, modes)
             recent_ips = client_ips_for_user(state, username)
             latest_ip = recent_ips[0]["ip"] if recent_ips else ""
+            month_total = user_state["month_tx"] + user_state["month_rx"]
             output_users.append(
                 {
                     "username": username,
@@ -846,7 +847,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     "online": devices,
                     "upload": user_state["month_tx"],
                     "download": user_state["month_rx"],
-                    "total": user_state["month_tx"] + user_state["month_rx"],
+                    "total": month_total,
                     "lifetime_total": user_state["lifetime_tx"] + user_state["lifetime_rx"],
                     "last_active": user_state["last_active"],
                     "client_ip": latest_ip,
@@ -854,9 +855,15 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     "mode": mode_label(client_mode),
                     "max_sub_devices": user_max_sub_devices(info),
                     "max_online_devices": user_max_online_devices(info),
+                    "max_monthly_gb": user_max_monthly_gb(info),
                     "sub_device_count": len(subscription_clients_for_user(username)),
                 }
             )
+
+        quota_exceeded, quota_restore = evaluate_user_traffic_quotas(users, output_users)
+        if quota_exceeded or quota_restore:
+            month_tag = str(state.get("month") or datetime.now(timezone.utc).strftime("%Y-%m"))
+            schedule_user_quota_transitions(quota_exceeded, quota_restore, month_tag)
 
         if not hy2_is_off() and online:
             enforce_online_device_limits(users, online, env.get("API_SECRET", ""))
@@ -1912,6 +1919,119 @@ def user_max_online_devices(info: Any) -> int:
     return max(0, min(value, 99))
 
 
+def parse_monthly_gb_limit(raw: Any) -> float:
+    """解析单用户月流量上限（十进制 GB）：0 或空表示不限，允许 0..100000。"""
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError("月流量上限需为 0（不限）到 100000 的数字")
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError) as error:
+        raise ValueError("月流量上限需为 0（不限）到 100000 的数字") from error
+    if not math.isfinite(value) or value < 0 or value > 100000:
+        raise ValueError("月流量上限需为 0（不限）到 100000 的数字")
+    rounded = round(value, 2)
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def user_max_monthly_gb(info: Any) -> float:
+    if not isinstance(info, dict):
+        return 0
+    try:
+        value = float(info.get("max_monthly_gb") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(value) or value <= 0:
+        return 0
+    rounded = round(min(value, 100000.0), 2)
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def user_monthly_limit_bytes(info: Any) -> int:
+    gb = user_max_monthly_gb(info)
+    return int(round(gb * 1_000_000_000)) if gb > 0 else 0
+
+
+def evaluate_user_traffic_quotas(
+    users: dict[str, Any], output_users: list[dict[str, Any]]
+) -> tuple[list[tuple[str, float]], list[str]]:
+    """检查单用户月流量是否超额（需自动禁用）或次月/调高限额后可自动恢复。"""
+    totals = {str(item.get("username", "")): int(item.get("total") or 0) for item in output_users}
+    exceeded: list[tuple[str, float]] = []
+    restore: list[str] = []
+    for username, info in users.items():
+        if not isinstance(info, dict):
+            continue
+        limit_bytes = user_monthly_limit_bytes(info)
+        total = totals.get(username, 0)
+        disabled = user_is_disabled(info)
+        quota_disabled = bool(info.get("quota_disabled", False))
+        if not disabled and limit_bytes > 0 and total >= limit_bytes:
+            exceeded.append((username, user_max_monthly_gb(info)))
+        elif disabled and quota_disabled and (limit_bytes == 0 or total < limit_bytes):
+            restore.append(username)
+    return exceeded, restore
+
+
+def _apply_user_quota_transitions(
+    exceeded: list[tuple[str, float]], restore: list[str], month_tag: str
+) -> None:
+    """后台执行超额禁用或次月自动恢复，避免在 collect() 持锁期间重入 LOCK。"""
+    kick_names: list[str] = []
+    apply_needed = False
+
+    def _mutate(users: dict[str, Any]) -> None:
+        for username, _gb in exceeded:
+            info = users.get(username)
+            if isinstance(info, dict) and not user_is_disabled(info):
+                info["disabled"] = True
+                info["quota_disabled"] = True
+                kick_names.append(username)
+        for username in restore:
+            info = users.get(username)
+            if isinstance(info, dict) and user_is_disabled(info) and info.get("quota_disabled"):
+                info["disabled"] = False
+                info["quota_disabled"] = False
+
+    try:
+        snapshot = mutate_users(_mutate, apply_hysteria=True)
+        apply_needed = bool(snapshot.get("apply_pending", False))
+    except Exception as error:
+        print(f"[hy2-aio] user quota transition failed: {error}", flush=True)
+        return
+
+    if apply_needed:
+        try:
+            _apply_services()
+        except Exception as error:
+            print(f"[hy2-aio] quota transition apply failed: {error}", flush=True)
+    for username, gb in exceeded:
+        if username in kick_names:
+            kick_user_safely(username)
+            notify_event(
+                "traffic_quota",
+                f"user_quota:{month_tag}:{username}",
+                "HY2 用户流量超限",
+                f"用户 {username} 本月流量已达上限（{gb} GB），已自动禁用并踢下线。",
+                cooldown=86400.0 * 35,
+            )
+    if restore:
+        print(f"[hy2-aio] user quota restored for new cycle: {', '.join(restore)}", flush=True)
+    _collect_after_mutation()
+
+
+def schedule_user_quota_transitions(
+    exceeded: list[tuple[str, float]], restore: list[str], month_tag: str
+) -> None:
+    threading.Thread(
+        target=_apply_user_quota_transitions,
+        args=(list(exceeded), list(restore), month_tag),
+        daemon=True,
+        name="hy2-aio-user-quota",
+    ).start()
+
+
 def reset_subscription_clients(username: str) -> None:
     username = str(username or "").strip()
     if not username:
@@ -2527,6 +2647,7 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
                 "mode": str(prev.get("mode") or "BBR 自动估速") if kept else "BBR 自动估速",
                 "max_sub_devices": user_max_sub_devices(info),
                 "max_online_devices": user_max_online_devices(info),
+                "max_monthly_gb": user_max_monthly_gb(info),
                 "sub_device_count": len(subscription_clients_for_user(username)),
             }
         )
@@ -3141,6 +3262,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "limits":
                 max_sub = parse_device_limit(payload.get("max_sub_devices"), "导入设备上限")
                 max_online = parse_device_limit(payload.get("max_online_devices"), "在线设备上限")
+                max_gb = parse_monthly_gb_limit(payload.get("max_monthly_gb"))
                 reset_sub = bool(payload.get("reset_sub_clients"))
                 if reset_sub:
                     reset_subscription_clients(username)
@@ -3150,6 +3272,7 @@ class Handler(BaseHTTPRequestHandler):
                         {
                             "max_sub_devices": max_sub,
                             "max_online_devices": max_online,
+                            "max_monthly_gb": max_gb,
                         }
                     ),
                     apply_hysteria=False,
@@ -3158,9 +3281,15 @@ class Handler(BaseHTTPRequestHandler):
                     # 即使上限数字没变，重置已导入设备后也要刷新面板快照
                     publish_users_to_panel(load_users(), iso_now())
             elif action == "disable":
-                data = apply_user_change(username, lambda info: info.update({"disabled": True}))
+                data = apply_user_change(
+                    username,
+                    lambda info: info.update({"disabled": True, "quota_disabled": False}),
+                )
             elif action == "enable":
-                data = apply_user_change(username, lambda info: info.update({"disabled": False}))
+                data = apply_user_change(
+                    username,
+                    lambda info: info.update({"disabled": False, "quota_disabled": False}),
+                )
             elif action == "add":
                 data = add_user(username)
             elif action == "remove":

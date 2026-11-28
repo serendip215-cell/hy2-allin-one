@@ -619,8 +619,13 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
 </div>
 <div id="limitModal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="limitTitle">
   <div class="modal">
-    <h3 id="limitTitle">设备数量限制</h3>
+    <h3 id="limitTitle">限额与设备限制</h3>
     <p id="limitHint" class="hint"></p>
+    <div class="limit-group">
+      <label for="limitTrafficInput">月流量上限（GB，HY2，0 = 不限）</label>
+      <input id="limitTrafficInput" class="input" type="number" min="0" max="100000" step="any" placeholder="0 表示不限">
+      <p class="hint">达到上限后自动禁用并踢下线，次月清零后自动恢复（仅统计 HY2 流量）。</p>
+    </div>
     <div class="limit-group">
       <label for="limitSubInput">导入订阅设备上限（0 = 不限）</label>
       <input id="limitSubInput" class="input" type="number" min="0" max="99" step="1" placeholder="0 表示不限">
@@ -1031,11 +1036,12 @@ function setLimitModal(open,user){
     limitUser=user.username||"";
     const subCnt=Number(user.sub_device_count||0);
     const onCnt=Number(user.online||0);
-    $("limitHint").textContent="用户 "+limitUser+" · 已导入 "+subCnt+" 台 · 当前在线 "+onCnt+" 台";
+    $("limitHint").textContent="用户 "+limitUser+" · 本月 "+bytes(user.total||0)+" · 已导入 "+subCnt+" 台 · 在线 "+onCnt+" 台";
+    $("limitTrafficInput").value=String(Number(user.max_monthly_gb||0));
     $("limitSubInput").value=String(Number(user.max_sub_devices||0));
     $("limitOnlineInput").value=String(Number(user.max_online_devices||0));
     $("limitResetSub").hidden=subCnt<=0;
-    setTimeout(()=>$("limitSubInput").focus(),50);
+    setTimeout(()=>$("limitTrafficInput").focus(),50);
   }else limitUser="";
 }
 function closeNotifyModal(){
@@ -2105,8 +2111,10 @@ async function saveNote(){
 async function saveLimits(resetSub){
   const username=limitUser;
   if(!username)return;
+  const maxGb=Number($("limitTrafficInput").value||0);
   const maxSub=Number($("limitSubInput").value||0);
   const maxOnline=Number($("limitOnlineInput").value||0);
+  if(!Number.isFinite(maxGb)||maxGb<0||maxGb>100000){toast("月流量上限需为 0–100000 的数字");return}
   if(!Number.isInteger(maxSub)||maxSub<0||maxSub>99){toast("导入设备上限需为 0–99 的整数");return}
   if(!Number.isInteger(maxOnline)||maxOnline<0||maxOnline>99){toast("在线设备上限需为 0–99 的整数");return}
   if(resetSub&&!confirm("确认清空 "+username+" 的已导入设备记录？\n\n清空后新设备可以重新拉取订阅。"))return;
@@ -2114,15 +2122,16 @@ async function saveLimits(resetSub){
     try{
       await apiPost("api/user/limits",{
         username,
+        max_monthly_gb:maxGb,
         max_sub_devices:maxSub,
         max_online_devices:maxOnline,
         reset_sub_clients:!!resetSub
       });
       setLimitModal(false);
-      toast(resetSub?"已重置导入设备并保存限制":"设备限制已保存");
+      toast(resetSub?"已重置导入设备并保存限额":"限额与设备限制已保存");
       await load();
     }catch(error){toast("保存失败："+error.message)}
-  },resetSub?"正在重置导入记录…":"正在保存设备限制…");
+  },resetSub?"正在重置导入记录…":"正在保存限额设置…");
 }
 async function toggleUser(username,disabled){
   closeMenus();
@@ -2401,15 +2410,17 @@ function renderUsers(users){
       el("div",{className:"sep"}),
       menuItem("删除",()=>removeUser(user.username),true)
     );
+    const maxGb=Number(user.max_monthly_gb||0);
     const maxSub=Number(user.max_sub_devices||0);
     const maxOn=Number(user.max_online_devices||0);
     const limitParts=[];
+    if(maxGb>0)limitParts.push("流量 "+maxGb+"G");
     if(maxSub>0)limitParts.push("导入 "+maxSub);
     if(maxOn>0)limitParts.push("在线 "+maxOn);
     const limitTag=limitParts.length
       ?el("span",{
           className:"limit-badge",
-          title:"设备限制："+(maxSub>0?"最多导入 "+maxSub+" 台":"导入不限")+" · "+(maxOn>0?"最多同时在线 "+maxOn+" 台":"在线不限"),
+          title:"限额与设备限制："+(maxGb>0?"月流量 "+maxGb+" GB":"流量不限")+" · "+(maxSub>0?"最多导入 "+maxSub+" 台":"导入不限")+" · "+(maxOn>0?"最多同时在线 "+maxOn+" 台":"在线不限"),
           text:limitParts.join(" / ")
         })
       :null;
@@ -2602,7 +2613,7 @@ $("noteModal").addEventListener("click",event=>{if(event.target===$("noteModal")
 $("limitCancel").onclick=()=>setLimitModal(false);
 $("limitSave").onclick=()=>saveLimits(false);
 $("limitResetSub").onclick=()=>saveLimits(true);
-[$("limitSubInput"),$("limitOnlineInput")].forEach(inp=>{
+[$("limitTrafficInput"),$("limitSubInput"),$("limitOnlineInput")].forEach(inp=>{
   inp.addEventListener("keydown",event=>{
     if(event.key!=="Enter")return;
     event.preventDefault();
