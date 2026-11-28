@@ -114,6 +114,11 @@ tr.disabled td{opacity:.55}
 .limit-group .hint{margin-top:4px;margin-bottom:0;font-size:12px}
 .modal-actions.split{justify-content:space-between;align-items:center}
 .modal-actions.split .right{display:flex;gap:8px}
+.notify-modal{width:min(460px,94vw);max-height:90vh;overflow:auto}
+.check-row{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-top:6px}
+.check-row input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+.notify-sep{height:1px;background:var(--line);margin:12px 0}
+.notify-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .status-cell{display:flex;flex-direction:column;gap:2px;align-items:flex-start}
 .status-dot{display:inline-flex;align-items:center;gap:6px}
 .status-dot.on{color:var(--accent)}.status-dot.ban{color:var(--bad)}.status-dot.off{color:var(--faint)}
@@ -528,6 +533,13 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       </div>
     </div>
     <div class="drawer-sec">
+      <h3>通知</h3>
+      <div class="stack">
+        <button id="notifyBtn" class="btn" type="button">告警通知设置</button>
+        <p class="hint">支持 Bark（iPhone）、Telegram 与飞书/钉钉/企微 Webhook。</p>
+      </div>
+    </div>
+    <div class="drawer-sec">
       <h3>维护</h3>
       <div class="stack">
         <button id="restartBtn" class="btn" type="button">重启内核</button>
@@ -624,6 +636,43 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       <div class="right">
         <button id="limitCancel" class="btn" type="button">取消</button>
         <button id="limitSave" class="btn primary" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="notifyModal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="notifyTitle">
+  <div class="modal notify-modal">
+    <h3 id="notifyTitle">告警通知设置</h3>
+    <p class="hint">配置后，超限踢人、订阅被拒、流量预警或备份失败时自动推送到你的手机。</p>
+    <label class="check-row"><input id="notifyEnabled" type="checkbox"><span>启用告警通知</span></label>
+    <div class="limit-group">
+      <label for="notifyBark">Bark 推送地址（iPhone 推荐，免费）</label>
+      <input id="notifyBark" class="input" type="url" placeholder="https://api.day.app/你的Key/" autocomplete="off">
+      <p class="hint">打开 Bark 首页复制推送链接直接粘贴即可，支持自建 Bark 服务。</p>
+    </div>
+    <div class="limit-group">
+      <label>Telegram 机器人（可选）</label>
+      <div class="notify-grid">
+        <input id="notifyTgToken" class="input" type="text" placeholder="Bot Token" autocomplete="off">
+        <input id="notifyTgChat" class="input" type="text" placeholder="Chat ID" autocomplete="off">
+      </div>
+    </div>
+    <div class="limit-group">
+      <label for="notifyWebhook">群机器人 Webhook（可选，飞书 / 钉钉 / 企业微信）</label>
+      <input id="notifyWebhook" class="input" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." autocomplete="off">
+    </div>
+    <div class="notify-sep"></div>
+    <div class="limit-group" style="margin-top:0">
+      <label>通知事件（同类告警自带冷却防刷屏）</label>
+      <label class="check-row"><input id="notifyEvDevice" type="checkbox" checked><span>设备超限（在线超限被踢 / 新设备导入被拒）</span></label>
+      <label class="check-row"><input id="notifyEvQuota" type="checkbox" checked><span>整机月流量预警（达到 80% / 95%）</span></label>
+      <label class="check-row"><input id="notifyEvBackup" type="checkbox" checked><span>自动备份失败</span></label>
+    </div>
+    <div class="modal-actions split">
+      <button id="notifyTest" class="btn" type="button">发送测试</button>
+      <div class="right">
+        <button id="notifyCancel" class="btn" type="button">取消</button>
+        <button id="notifySave" class="btn primary" type="button">保存</button>
       </div>
     </div>
   </div>
@@ -988,6 +1037,63 @@ function setLimitModal(open,user){
     $("limitResetSub").hidden=subCnt<=0;
     setTimeout(()=>$("limitSubInput").focus(),50);
   }else limitUser="";
+}
+function closeNotifyModal(){
+  $("notifyModal").classList.remove("open");
+}
+function fillNotifyForm(cfg){
+  const c=cfg||{};
+  const ev=c.events||{};
+  $("notifyEnabled").checked=!!c.enabled;
+  $("notifyBark").value=c.bark_url||"";
+  $("notifyTgToken").value=c.telegram_bot_token||"";
+  $("notifyTgChat").value=c.telegram_chat_id||"";
+  $("notifyWebhook").value=c.webhook_url||"";
+  $("notifyEvDevice").checked=ev.device_limit!==false;
+  $("notifyEvQuota").checked=ev.traffic_quota!==false;
+  $("notifyEvBackup").checked=ev.backup_error!==false;
+}
+function readNotifyForm(){
+  return {
+    enabled:$("notifyEnabled").checked,
+    bark_url:String($("notifyBark").value||"").trim(),
+    telegram_bot_token:String($("notifyTgToken").value||"").trim(),
+    telegram_chat_id:String($("notifyTgChat").value||"").trim(),
+    webhook_url:String($("notifyWebhook").value||"").trim(),
+    events:{
+      device_limit:$("notifyEvDevice").checked,
+      traffic_quota:$("notifyEvQuota").checked,
+      backup_error:$("notifyEvBackup").checked
+    }
+  };
+}
+async function openNotifyModal(){
+  setDrawer(false);
+  $("notifyModal").classList.add("open");
+  try{
+    const res=await apiPost("api/notify/get",{});
+    if(res&&res.config)fillNotifyForm(res.config);
+  }catch(error){
+    toast("读取通知配置失败："+error.message);
+  }
+}
+async function saveNotify(){
+  await runMutate($("notifySave"),async()=>{
+    try{
+      await apiPost("api/notify/save",readNotifyForm());
+      closeNotifyModal();
+      toast("通知设置已保存");
+    }catch(error){toast("保存失败："+error.message)}
+  },"正在保存通知设置…");
+}
+async function testNotify(){
+  await runMutate($("notifyTest"),async()=>{
+    try{
+      const res=await apiPost("api/notify/test",readNotifyForm());
+      const channels=(res&&res.sent&&res.sent.length)?res.sent.join(" / "):"已发送";
+      toast("测试通知发送成功（"+channels+"）");
+    }catch(error){toast("测试失败："+error.message)}
+  },"正在发送测试通知…");
 }
 function setTrafficModal(open){
   $("trafficModal").classList.toggle("open",!!open);
@@ -2505,6 +2611,11 @@ $("limitResetSub").onclick=()=>saveLimits(true);
   });
 });
 $("limitModal").addEventListener("click",event=>{if(event.target===$("limitModal"))setLimitModal(false)});
+$("notifyBtn").onclick=openNotifyModal;
+$("notifyCancel").onclick=closeNotifyModal;
+$("notifySave").onclick=saveNotify;
+$("notifyTest").onclick=testNotify;
+$("notifyModal").addEventListener("click",event=>{if(event.target===$("notifyModal"))closeNotifyModal()});
 $("trafficClose").onclick=()=>setTrafficModal(false);
 $("trafficModal").addEventListener("click",event=>{if(event.target===$("trafficModal"))setTrafficModal(false)});
 $("userSearch").addEventListener("input",event=>{
@@ -2524,7 +2635,7 @@ document.addEventListener("click",closeMenus);
 document.addEventListener("scroll",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)},true);
 window.addEventListener("resize",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)});
 document.addEventListener("keydown",event=>{
-  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);setTrafficModal(false);closeQr();setPortModal(false)}
+  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);closeNotifyModal();setTrafficModal(false);closeQr();setPortModal(false)}
 });
 const NOTICE_KEY="hy2-aio-notice-dismissed-v3";
 const ERROR_KEY="hy2-aio-error-dismissed";

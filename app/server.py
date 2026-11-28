@@ -68,6 +68,7 @@ HYSTERIA_CONFIG = Path("/etc/hysteria/config.yaml")
 STATE_DIR = Path("/var/lib/hy2-aio")
 STATE_FILE = STATE_DIR / "state.json"
 SUB_CLIENTS_FILE = STATE_DIR / "sub-clients.json"
+NOTIFY_FILE = STATE_DIR / "notify.json"
 APPLY_ERROR_FILE = STATE_DIR / "apply-error.txt"
 BACKUP_DIR = STATE_DIR / "backups"
 BACKUP_ROOT = Path("/")
@@ -955,6 +956,25 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
         atomic_json(DATA_FILE, data)
         write_users_csv(output_users)
         write_history(state, data)
+        if total_limit > 0:
+            used_pct = used / total_limit * 100.0
+            month_tag = str(state.get("month") or datetime.now(timezone.utc).strftime("%Y-%m"))
+            if used_pct >= 95.0:
+                notify_event(
+                    "traffic_quota",
+                    f"quota:{month_tag}:95",
+                    "HY2 整机流量告警（95%）",
+                    f"本月整机流量已使用 {used_pct:.1f}%，即将达到套餐上限。",
+                    cooldown=86400.0 * 35,
+                )
+            elif used_pct >= 80.0:
+                notify_event(
+                    "traffic_quota",
+                    f"quota:{month_tag}:80",
+                    "HY2 整机流量提醒（80%）",
+                    f"本月整机流量已使用 {used_pct:.1f}%，请注意余量。",
+                    cooldown=86400.0 * 35,
+                )
         if run_backup:
             now = time.time()
             if now >= BACKUP_RETRY_AFTER:
@@ -966,6 +986,13 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     LAST_BACKUP_ERROR = str(error)
                     BACKUP_RETRY_AFTER = now + 3600
                     print(f"[hy2-aio] automatic backup failed: {error}", flush=True)
+                    notify_event(
+                        "backup_error",
+                        "backup_error",
+                        "HY2 自动备份失败",
+                        f"备份出错：{error}",
+                        cooldown=21600.0,
+                    )
             if LAST_BACKUP_ERROR:
                 errors.append(f"backup: {LAST_BACKUP_ERROR}")
                 data["errors"] = errors
@@ -1946,9 +1973,210 @@ def enforce_online_device_limits(
                 f"[hy2-aio] online device limit exceeded, kicked: {', '.join(over_limit)}",
                 flush=True,
             )
+            for name in over_limit:
+                notify_event(
+                    "device_limit",
+                    f"online_limit:{name}",
+                    "HY2 在线设备超限",
+                    f"用户 {name} 同时在线设备超过上限，已自动踢下线。",
+                )
         except Exception as error:
             print(f"[hy2-aio] online limit kick failed: {error}", flush=True)
     return over_limit
+
+
+_NOTIFY_LOCK = threading.Lock()
+_NOTIFY_LAST_SENT: dict[str, float] = {}
+NOTIFY_DEFAULT_COOLDOWN = 1800.0
+
+
+def default_notify_config() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "bark_url": "",
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
+        "webhook_url": "",
+        "events": {
+            "device_limit": True,
+            "traffic_quota": True,
+            "backup_error": True,
+        },
+    }
+
+
+def _validate_http_url(raw: Any, label: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{label}必须是合法的 http:// 或 https:// 地址")
+    return text
+
+
+def normalize_notify_config(raw: Any) -> dict[str, Any]:
+    base = default_notify_config()
+    if not isinstance(raw, dict):
+        return base
+    bark_url = _validate_http_url(raw.get("bark_url"), "Bark 推送地址")
+    webhook_url = _validate_http_url(raw.get("webhook_url"), "Webhook 地址")
+    tg_token = str(raw.get("telegram_bot_token") or "").strip()
+    tg_chat = str(raw.get("telegram_chat_id") or "").strip()
+    if (tg_token and not tg_chat) or (tg_chat and not tg_token):
+        raise ValueError("Telegram Bot Token 和 Chat ID 需要同时填写")
+    raw_events = raw.get("events") if isinstance(raw.get("events"), dict) else {}
+    events = {
+        "device_limit": bool(raw_events.get("device_limit", True)),
+        "traffic_quota": bool(raw_events.get("traffic_quota", True)),
+        "backup_error": bool(raw_events.get("backup_error", True)),
+    }
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "bark_url": bark_url,
+        "telegram_bot_token": tg_token,
+        "telegram_chat_id": tg_chat,
+        "webhook_url": webhook_url,
+        "events": events,
+    }
+
+
+def load_notify_config() -> dict[str, Any]:
+    with _NOTIFY_LOCK:
+        raw = read_json(NOTIFY_FILE, {})
+    try:
+        return normalize_notify_config(raw)
+    except ValueError:
+        return default_notify_config()
+
+
+def save_notify_config(raw: dict[str, Any]) -> dict[str, Any]:
+    config = normalize_notify_config(raw)
+    with _NOTIFY_LOCK:
+        atomic_json(NOTIFY_FILE, config)
+        try:
+            os.chmod(NOTIFY_FILE, 0o600)
+        except OSError:
+            pass
+    return config
+
+
+def _normalize_bark_endpoint(raw_url: str) -> str:
+    """兼容用户直接粘贴 Bark 示例链接（如 https://api.day.app/KEY/这里可以自定义推送内容）。"""
+    cleaned = raw_url.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(cleaned)
+    parts = [p for p in parsed.path.split("/") if p]
+    if parsed.netloc.lower() == "api.day.app" and len(parts) >= 1:
+        return f"{parsed.scheme}://{parsed.netloc}/{parts[0]}"
+    return cleaned
+
+
+def _post_notify_json(url: str, payload: dict[str, Any], timeout: float = 5.0) -> None:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "hy2-aio",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(256)
+
+
+def dispatch_notification(
+    config: dict[str, Any], title: str, body: str, *, raise_on_error: bool = False
+) -> list[str]:
+    """向已配置的渠道发送通知，返回成功通道名称列表。"""
+    sent: list[str] = []
+    errors: list[str] = []
+
+    bark_url = str(config.get("bark_url") or "").strip()
+    if bark_url:
+        try:
+            endpoint = _normalize_bark_endpoint(bark_url)
+            _post_notify_json(endpoint, {"title": title, "body": body, "group": "HY2-AIO"})
+            sent.append("Bark")
+        except Exception as error:
+            errors.append(f"Bark: {error}")
+
+    tg_token = str(config.get("telegram_bot_token") or "").strip()
+    tg_chat = str(config.get("telegram_chat_id") or "").strip()
+    if tg_token and tg_chat:
+        try:
+            tg_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+            _post_notify_json(tg_url, {"chat_id": tg_chat, "text": f"{title}\n{body}"})
+            sent.append("Telegram")
+        except Exception as error:
+            errors.append(f"Telegram: {error}")
+
+    webhook_url = str(config.get("webhook_url") or "").strip()
+    if webhook_url:
+        try:
+            host = urllib.parse.urlparse(webhook_url).netloc.lower()
+            text = f"{title}\n{body}"
+            if "feishu" in host or "larksuite" in host:
+                payload: dict[str, Any] = {"msg_type": "text", "content": {"text": text}}
+            elif "dingtalk" in host or "qyapi.weixin" in host:
+                payload = {"msgtype": "text", "text": {"content": text}}
+            else:
+                payload = {"title": title, "body": body, "text": text}
+            _post_notify_json(webhook_url, payload)
+            sent.append("Webhook")
+        except Exception as error:
+            errors.append(f"Webhook: {error}")
+
+    if raise_on_error:
+        if not sent and not errors:
+            raise ValueError("请至少填写一个通知渠道（Bark / Telegram / Webhook）")
+        if errors and not sent:
+            raise RuntimeError("；".join(errors))
+    elif errors:
+        print(f"[hy2-aio] notify error: {'; '.join(errors)}", flush=True)
+    return sent
+
+
+def notify_event(
+    event_key: str,
+    dedup_key: str,
+    title: str,
+    body: str,
+    *,
+    cooldown: float = NOTIFY_DEFAULT_COOLDOWN,
+) -> bool:
+    """异步触发告警通知（带冷却防刷屏，绝不阻塞主流程）。"""
+    config = load_notify_config()
+    if not config.get("enabled"):
+        return False
+    events = config.get("events") if isinstance(config.get("events"), dict) else {}
+    if not events.get(event_key, False):
+        return False
+    if not (
+        config.get("bark_url")
+        or (config.get("telegram_bot_token") and config.get("telegram_chat_id"))
+        or config.get("webhook_url")
+    ):
+        return False
+
+    now = time.time()
+    with _NOTIFY_LOCK:
+        last = _NOTIFY_LAST_SENT.get(dedup_key, 0.0)
+        if last and now - last < cooldown:
+            return False
+        _NOTIFY_LAST_SENT[dedup_key] = now
+        if len(_NOTIFY_LAST_SENT) > 256:
+            _NOTIFY_LAST_SENT.clear()
+            _NOTIFY_LAST_SENT[dedup_key] = now
+
+    threading.Thread(
+        target=dispatch_notification,
+        args=(config, title, body),
+        daemon=True,
+        name="hy2-aio-notify",
+    ).start()
+    return True
 
 
 def _quick_enforce_online_limits() -> None:
@@ -2779,6 +3007,14 @@ class Handler(BaseHTTPRequestHandler):
             ua = self.headers.get("User-Agent", "")
             limit_error = check_subscription_device_limit(username, info, ua)
             if limit_error:
+                client_name, platform = parse_subscription_client(ua)
+                dev_desc = f"{client_name} / {platform}" if platform else client_name
+                notify_event(
+                    "device_limit",
+                    f"sub_limit:{username}:{dev_desc}",
+                    "HY2 订阅导入被拒",
+                    f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc}）拉取订阅。",
+                )
                 self.send_json(403, {"ok": False, "error": limit_error})
                 return
             forced = normalize_subscription_format((query.get("fmt") or [""])[0])
@@ -3111,6 +3347,36 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/user/credentials":
                 self.handle_user_credentials(self.read_body())
+                return
+            if path == "/notify/get":
+                self.send_json(200, {"ok": True, "config": load_notify_config()})
+                return
+            if path == "/notify/save":
+                try:
+                    saved = save_notify_config(self.read_body())
+                except ValueError as error:
+                    self.send_json(400, {"ok": False, "error": str(error)})
+                    return
+                self.send_json(200, {"ok": True, "config": saved})
+                return
+            if path == "/notify/test":
+                body = self.read_body()
+                try:
+                    cfg = (
+                        normalize_notify_config(body)
+                        if body
+                        else load_notify_config()
+                    )
+                    sent = dispatch_notification(
+                        cfg,
+                        "HY2 AIO 测试通知",
+                        "如果你看到这条消息，说明告警通知通道已连通。",
+                        raise_on_error=True,
+                    )
+                except (ValueError, RuntimeError) as error:
+                    self.send_json(400, {"ok": False, "error": str(error)})
+                    return
+                self.send_json(200, {"ok": True, "sent": sent})
                 return
             if path == "/user/traffic":
                 payload = self.read_body()

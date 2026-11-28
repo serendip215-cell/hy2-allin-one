@@ -984,6 +984,70 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn('id="userOnlineOnly"', panel)
         self.assertIn("user.client_location", panel)
 
+    def test_notification_config_dispatch_and_cooldown(self):
+        norm = self.namespace["normalize_notify_config"]
+        with self.assertRaises(ValueError):
+            norm({"bark_url": "ftp://bad.example/key"})
+        with self.assertRaises(ValueError):
+            norm({"telegram_bot_token": "123:abc", "telegram_chat_id": ""})
+
+        # Bark 示例链接自动归一化为 https://api.day.app/<key>
+        self.assertEqual(
+            self.namespace["_normalize_bark_endpoint"](
+                "https://api.day.app/MyKey123/这里可以自定义推送内容"
+            ),
+            "https://api.day.app/MyKey123",
+        )
+
+        self.namespace["NOTIFY_FILE"] = self.root / "notify.json"
+        saved = self.namespace["save_notify_config"](
+            {
+                "enabled": True,
+                "bark_url": "https://api.day.app/MyKey123/",
+                "telegram_bot_token": "123:abc",
+                "telegram_chat_id": "999",
+                "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/xyz",
+                "events": {"device_limit": True, "traffic_quota": False, "backup_error": True},
+            }
+        )
+        self.assertEqual(saved["bark_url"], "https://api.day.app/MyKey123/")
+        self.assertFalse(saved["events"]["traffic_quota"])
+
+        posted: list[tuple[str, dict]] = []
+        orig_post = self.namespace["_post_notify_json"]
+        try:
+            self.namespace["_post_notify_json"] = lambda url, payload, timeout=5.0: posted.append(
+                (url, payload)
+            )
+            sent = self.namespace["dispatch_notification"](
+                saved, "测试标题", "测试内容", raise_on_error=True
+            )
+        finally:
+            self.namespace["_post_notify_json"] = orig_post
+
+        self.assertEqual(sent, ["Bark", "Telegram", "Webhook"])
+        self.assertEqual(posted[0][0], "https://api.day.app/MyKey123")
+        self.assertEqual(posted[0][1]["title"], "测试标题")
+        self.assertIn("api.telegram.org/bot123:abc/sendMessage", posted[1][0])
+        self.assertEqual(posted[2][1]["msg_type"], "text")
+
+        # 冷却期内重复告警不会重复触发，且关闭的事件不会触发
+        self.namespace["_NOTIFY_LAST_SENT"].clear()
+        orig_dispatch = self.namespace["dispatch_notification"]
+        try:
+            self.namespace["dispatch_notification"] = lambda *a, **kw: ["Bark"]
+            self.assertFalse(self.namespace["notify_event"]("traffic_quota", "q1", "t", "b"))
+            self.assertTrue(self.namespace["notify_event"]("device_limit", "k1", "t", "b", cooldown=60.0))
+            self.assertFalse(self.namespace["notify_event"]("device_limit", "k1", "t", "b", cooldown=60.0))
+        finally:
+            self.namespace["dispatch_notification"] = orig_dispatch
+
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="notifyModal"', panel)
+        self.assertIn('id="notifyBtn"', panel)
+        self.assertIn("api/notify/save", panel)
+        self.assertIn("api/notify/test", panel)
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []
