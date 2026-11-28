@@ -796,13 +796,13 @@ class ClientIpAndSortTests(unittest.TestCase):
     def test_ip_location_formatting_and_non_global_classification(self):
         fmt = self.namespace["format_ip_location"]
         self.assertEqual(
-            fmt("CN", "中国", "陕西", "西安", "中国电信"),
-            "🇨🇳 中国 陕西 西安 · 中国电信",
+            fmt("CN", "中国", "陕西", "西安", "China Telecom"),
+            "🇨🇳 中国 陕西 西安",
         )
-        # 省市同名或国家城市同名时自动去重
+        # 省市同名或国家城市同名时自动去重，且不拼接英文运营商
         self.assertEqual(
             fmt("SG", "新加坡", "新加坡", "新加坡", "Amazon"),
-            "🇸🇬 新加坡 · Amazon",
+            "🇸🇬 新加坡",
         )
         classify = self.namespace["classify_non_global_ip"]
         self.assertEqual(classify("127.0.0.1"), "本机回环")

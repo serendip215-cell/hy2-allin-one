@@ -1462,6 +1462,7 @@ def format_ip_location(
     city: str = "",
     isp: str = "",
 ) -> str:
+    del isp
     parts: list[str] = []
     for piece in (country, region, city):
         cleaned = str(piece or "").strip()
@@ -1470,22 +1471,15 @@ def format_ip_location(
     place = " ".join(parts)
     flag = country_code_to_flag(country_code)
     if flag and place:
-        place = f"{flag} {place}"
-    elif flag:
-        place = flag
-    isp_text = str(isp or "").strip()
-    if len(isp_text) > 36:
-        isp_text = isp_text[:35].rstrip() + "…"
-    if place and isp_text:
-        return f"{place} · {isp_text}"
-    return place or isp_text
+        return f"{flag} {place}"
+    return flag or place
 
 
 def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, str]:
-    """通过 ip-api.com 批量接口一次查询多个公网 IP 的中文归属地与运营商。"""
+    """通过 ip-api.com 批量接口一次查询多个公网 IP 的中文归属地。"""
     if not ips:
         return {}
-    url = "http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,regionName,city,isp"
+    url = "http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,regionName,city"
     payload = json.dumps(ips[:100]).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -1515,7 +1509,6 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
             country=str(row.get("country") or ""),
             region=str(row.get("regionName") or ""),
             city=str(row.get("city") or ""),
-            isp=str(row.get("isp") or ""),
         )
         if loc:
             resolved[query] = loc
@@ -1533,13 +1526,11 @@ def fetch_ip_location_fallback(ip: str, timeout: float = 2.0) -> str:
         return ""
     if not isinstance(data, dict) or data.get("success") is False:
         return ""
-    connection = data.get("connection") if isinstance(data.get("connection"), dict) else {}
     return format_ip_location(
         country_code=str(data.get("country_code") or ""),
         country=str(data.get("country") or ""),
         region=str(data.get("region") or ""),
         city=str(data.get("city") or ""),
-        isp=str(connection.get("isp") or connection.get("org") or ""),
     )
 
 
