@@ -893,6 +893,8 @@ class ClientIpAndSortTests(unittest.TestCase):
         panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         self.assertIn("trafficSubClients", panel)
         self.assertIn("renderSubClients", panel)
+        self.assertIn("SUB_CLIENTS_PREVIEW=3", panel)
+        self.assertIn("查看全部 (", panel)
 
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
