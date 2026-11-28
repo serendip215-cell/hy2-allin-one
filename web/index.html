@@ -216,18 +216,27 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .traffic-board{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:12px;margin:0 0 12px}
 .traffic-tables{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:12px;margin-top:12px}
 .traffic-tables .dest-wrap{max-height:min(46vh,460px)}
-.traffic-insights{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 12px}
-.traffic-stat{padding:12px 14px}
+.traffic-insights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 12px;align-items:stretch}
+.traffic-stat{padding:14px 16px;display:flex;flex-direction:column;min-width:0}
 .traffic-stat .label{font-size:13px;font-weight:700}
 .traffic-stat .value{font-size:20px;font-weight:700;margin:6px 0 4px;font-family:var(--mono)}
-.traffic-stat .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;margin-top:8px}
+.traffic-stat .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;margin-top:auto}
+.traffic-stat .hint:has(+ .track){margin-bottom:12px}
 .traffic-stat .fill{display:block;height:100%;border-radius:2px;background:var(--accent)}
-.hour-profile{display:flex;align-items:flex-end;gap:4px;height:170px}
-.hour-col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0;height:100%}
-.hour-col .bar{display:block;width:100%;border-radius:2px 2px 0 0;min-height:3px;background:var(--accent)}
+.stat-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;flex:1}
+.stat-sub{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);display:flex;flex-direction:column;min-width:0}
+.stat-sub .sub-label{font-size:12.5px;color:var(--muted);font-weight:600}
+.stat-sub .value{font-size:18px;font-weight:700;margin:4px 0 6px;font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-sub .hint{font-size:12px;margin-top:auto}
+.hour-profile{display:flex;align-items:stretch;gap:4px;height:176px;padding-top:6px}
+.hour-col{flex:1;display:flex;flex-direction:column;align-items:center;min-width:0;height:100%}
+.hour-col .bar-wrap{flex:1;width:100%;display:flex;align-items:flex-end;border-bottom:1px solid var(--line);padding-bottom:1px}
+.hour-col .bar{display:block;width:100%;margin-top:0;border-radius:3px 3px 0 0;min-height:3px;background:var(--accent);transition:opacity .15s ease}
+.hour-col:hover .bar{opacity:.82}
 .hour-col.peak .bar{background:var(--bad)}
-.hour-col .lbl{font-size:11px;color:var(--faint);margin-top:6px}
-.hour-profile.empty,.week-split.empty{display:flex;align-items:center;justify-content:center;height:170px}
+.hour-col.zero .bar{background:var(--surface-3)}
+.hour-col .lbl{height:18px;line-height:18px;font-size:11px;color:var(--faint);margin-top:6px;flex:none;text-align:center}
+.hour-profile.empty,.week-split.empty{display:flex;align-items:center;justify-content:center;height:176px}
 .chart-empty{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--faint);font-size:13px}
 .chart-empty .ico{width:20px;height:20px;opacity:.75}
 .heat-cell.now{box-shadow:inset 0 0 0 1px var(--text)}
@@ -277,15 +286,17 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .client-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-top:10px}
 .client-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2)}
 .client-card .ip{font-weight:700;font-size:13px}
+.client-card .loc{font-size:13px;color:var(--muted);margin-top:3px;word-break:break-word}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
 .client-card .meta{font-size:13px;color:var(--faint);margin-top:4px}
-.week-split{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
-.week-card{padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
-.week-card .label{font-size:13px;color:var(--muted)}
-.week-card .value{font-size:20px;font-weight:700;margin:6px 0;font-family:var(--mono)}
-.week-card .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden}
+.week-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;flex:1}
+.week-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);display:flex;flex-direction:column;min-width:0}
+.week-card .label{font-size:12.5px;color:var(--muted);font-weight:600}
+.week-card .value{font-size:18px;font-weight:700;margin:4px 0 6px;font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.week-card .track{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden;margin-top:auto}
 .week-card .fill{display:block;height:100%;border-radius:2px;background:var(--accent)}
+.week-card .hint{font-size:12px;margin-top:6px}
 .port-tag{display:inline-block;font-size:11px;color:var(--muted);background:var(--surface-2);border-radius:4px;padding:1px 6px;margin-left:4px;font-weight:600}
 .dest-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--radius)}
 .dest-table{width:100%;border-collapse:collapse;font-size:13px}
@@ -648,12 +659,19 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
             <p id="trafficWeekHint" class="hint" style="margin-top:8px"></p>
           </div>
           <div class="traffic-tile traffic-stat">
-            <div class="label">最近一次连接</div>
-            <div id="trafficLastSession" class="value">--</div>
-            <div id="trafficLastSessionHint" class="hint">来自连接日志配对</div>
-            <div class="label" style="margin-top:12px">已结束会话</div>
-            <div id="trafficSessionCount" class="value">--</div>
-            <div id="trafficSessionCountHint" class="hint">含仍在线的连接</div>
+            <div class="label">会话概览</div>
+            <div class="stat-pair">
+              <div class="stat-sub">
+                <div class="sub-label">最近一次连接</div>
+                <div id="trafficLastSession" class="value">--</div>
+                <div id="trafficLastSessionHint" class="hint">来自连接日志配对</div>
+              </div>
+              <div class="stat-sub">
+                <div class="sub-label">已结束会话</div>
+                <div id="trafficSessionCount" class="value">--</div>
+                <div id="trafficSessionCountHint" class="hint">含仍在线的连接</div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1227,11 +1245,16 @@ function renderTraffic(data){
     }else{
       hourRoot.classList.remove("empty");
       hours.forEach(hour=>{
+        const val=hourTotals[hour];
+        const cls="hour-col"+(hour===busyHour&&val?" peak":"")+(val?"":" zero");
+        const barH=val?Math.max(4,Math.round(val/maxHour*138)):3;
         hourRoot.append(el("div",{
-          className:"hour-col"+(hour===busyHour&&hourTotals[hour]?" peak":""),
-          title:pad2(hour)+":00 · "+bytes(hourTotals[hour])
+          className:cls,
+          title:pad2(hour)+":00 · "+bytes(val)
         },
-          el("span",{className:"bar",style:{height:Math.max(2,Math.round(hourTotals[hour]/maxHour*160))+"px"}}),
+          el("span",{className:"bar-wrap"},
+            el("span",{className:"bar",style:{height:barH+"px"}})
+          ),
           el("span",{className:"lbl",text:hour%3===0?String(hour):""})
         ));
       });
@@ -1373,7 +1396,8 @@ function renderDayNight(hourTotals,hasSeries){
 }
 function renderDestinations(data){
   const ip=String(data.egress_ip||"").trim()||"--";
-  $("trafficEgressLine").textContent="出口 IP："+ip+"（外站看到的地址）";
+  const egressLoc=String(data.egress_location||"").trim();
+  $("trafficEgressLine").textContent="出口 IP："+ip+(egressLoc?" · "+egressLoc:"")+"（外站看到的地址）";
   liveList=Array.isArray(data.live)?data.live:[];
   siteList=(Array.isArray(data.sites)?data.sites:[]).map(row=>Object.assign({},row,{share:siteSharePct(row,data.sites||[])}));
   const liveCount=liveList.length, siteCount=siteList.length;
@@ -1439,10 +1463,11 @@ function renderClientCards(list,live){
   list.forEach(item=>{
     const online=liveIps.has(item.ip);
     const duration=formatDuration(item.session_seconds);
-    root.append(el("div",{className:"client-card"+(online?" on":"")},
-      el("div",{className:"ip",text:item.ip+(item.port?":"+item.port:"")}),
-      el("div",{className:"meta",text:(online?"此刻在线":"最近出现")+" · "+(item.last_seen?relTime(item.last_seen):"--")+(duration?" · 最近连接 "+duration:"")})
-    ));
+    const loc=String(item.location||"").trim();
+    const nodes=[el("div",{className:"ip",text:item.ip+(item.port?":"+item.port:"")})];
+    if(loc)nodes.push(el("div",{className:"loc",text:loc}));
+    nodes.push(el("div",{className:"meta",text:(online?"此刻在线":"最近出现")+" · "+(item.last_seen?relTime(item.last_seen):"--")+(duration?" · 最近连接 "+duration:"")}));
+    root.append(el("div",{className:"client-card"+(online?" on":"")},...nodes));
   });
 }
 function renderSiteBars(sites){

@@ -793,6 +793,100 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertNotIn("bob", state["client_ips"])
         self.assertIn("alice", state["client_ips"])
 
+    def test_ip_location_formatting_and_non_global_classification(self):
+        fmt = self.namespace["format_ip_location"]
+        self.assertEqual(
+            fmt("CN", "中国", "陕西", "西安", "中国电信"),
+            "🇨🇳 中国 陕西 西安 · 中国电信",
+        )
+        # 省市同名或国家城市同名时自动去重
+        self.assertEqual(
+            fmt("SG", "新加坡", "新加坡", "新加坡", "Amazon"),
+            "🇸🇬 新加坡 · Amazon",
+        )
+        classify = self.namespace["classify_non_global_ip"]
+        self.assertEqual(classify("127.0.0.1"), "本机回环")
+        self.assertEqual(classify("192.168.1.10"), "局域网")
+        self.assertEqual(classify("198.51.100.40"), "")
+        self.assertIsNone(classify("113.200.174.49"))
+
+    def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
+        self.namespace["_IP_GEO_CACHE"].clear()
+        calls: list[list[str]] = []
+
+        def fake_batch(ips, timeout=2.5):
+            calls.append(list(ips))
+            mapping = {
+                "52.65.13.88": "🇦🇺 澳大利亚 悉尼 · Amazon",
+                "113.200.174.49": "🇨🇳 中国 陕西 西安 · 中国电信",
+            }
+            return {ip: mapping[ip] for ip in ips if ip in mapping}
+
+        self.namespace["fetch_ip_locations_batch"] = fake_batch
+        self.namespace["fetch_ip_location_fallback"] = lambda ip, timeout=2.0: ""
+
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.data_file.write_text(
+            json.dumps(
+                {
+                    "server": {"ip": "52.65.13.88", "traffic": {"used": 1000}},
+                    "users": [{"username": "alice", "upload": 0, "download": 0, "total": 0}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.state_file.write_text(
+            json.dumps(
+                {
+                    "client_ips": {
+                        "alice": {
+                            "113.200.174.49": {"port": "11014", "last_seen": now},
+                            "192.168.1.2": {"port": "9000", "last_seen": now},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.namespace.update(
+            {
+                "hy2_is_off": lambda: True,
+                "load_env": lambda: {"API_SECRET": "secret", "PUBLIC_IP": "52.65.13.88"},
+            }
+        )
+
+        payload = self.namespace["user_traffic_analysis"]("alice")
+        self.assertEqual(payload["egress_location"], "🇦🇺 澳大利亚 悉尼 · Amazon")
+        by_ip = {item["ip"]: item.get("location", "") for item in payload["client_ips"]}
+        self.assertEqual(by_ip["113.200.174.49"], "🇨🇳 中国 陕西 西安 · 中国电信")
+        self.assertEqual(by_ip["192.168.1.2"], "局域网")
+        # 局域网 IP 不应发起外网批量请求
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sorted(calls[0]), ["113.200.174.49", "52.65.13.88"])
+
+        # 第二次调用命中内存缓存，不再触发批量请求
+        payload2 = self.namespace["user_traffic_analysis"]("alice")
+        self.assertEqual(payload2["egress_location"], "🇦🇺 澳大利亚 悉尼 · Amazon")
+        self.assertEqual(len(calls), 1)
+
+    def test_panel_renders_egress_and_client_ip_locations(self):
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("data.egress_location", panel)
+        self.assertIn("item.location", panel)
+        self.assertIn('className:"loc"', panel)
+
+    def test_hour_profile_keeps_bars_aligned_above_fixed_axis_labels(self):
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(".hour-col .bar-wrap{", panel)
+        self.assertIn(".hour-col .lbl{height:18px;line-height:18px;", panel)
+        self.assertIn('className:"bar-wrap"', panel)
+
+    def test_traffic_insights_uses_equal_minmax_columns(self):
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(".traffic-insights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))", panel)
+        self.assertIn(".week-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))", panel)
+        self.assertIn(".stat-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))", panel)
+
 
 class UsernameCaseFoldTests(unittest.TestCase):
     def setUp(self):

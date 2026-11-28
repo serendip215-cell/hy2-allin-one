@@ -1419,6 +1419,179 @@ def load_user_history_rows(username: str) -> list[tuple[datetime, int, int]]:
     return _load_user_history_rows(HISTORY_CSV, username)
 
 
+IP_GEO_CACHE_TTL = 86400.0
+IP_GEO_FAILURE_TTL = 600.0
+IP_GEO_CACHE_MAX = 512
+_IP_GEO_LOCK = threading.Lock()
+_IP_GEO_CACHE: dict[str, tuple[str, float]] = {}
+
+
+_LAN_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def classify_non_global_ip(ip: str) -> Optional[str]:
+    """非公网 IP 直接本地分类，避免无谓外网查询（也避免测试用 TEST-NET 触发联网）。"""
+    text = str(ip or "").strip()
+    if not text:
+        return ""
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return ""
+    if addr.is_loopback:
+        return "本机回环"
+    if any(addr.version == net.version and addr in net for net in _LAN_NETWORKS):
+        return "局域网"
+    if not addr.is_global:
+        return ""
+    return None
+
+
+def format_ip_location(
+    country_code: str = "",
+    country: str = "",
+    region: str = "",
+    city: str = "",
+    isp: str = "",
+) -> str:
+    parts: list[str] = []
+    for piece in (country, region, city):
+        cleaned = str(piece or "").strip()
+        if cleaned and cleaned not in parts:
+            parts.append(cleaned)
+    place = " ".join(parts)
+    flag = country_code_to_flag(country_code)
+    if flag and place:
+        place = f"{flag} {place}"
+    elif flag:
+        place = flag
+    isp_text = str(isp or "").strip()
+    if len(isp_text) > 36:
+        isp_text = isp_text[:35].rstrip() + "…"
+    if place and isp_text:
+        return f"{place} · {isp_text}"
+    return place or isp_text
+
+
+def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, str]:
+    """通过 ip-api.com 批量接口一次查询多个公网 IP 的中文归属地与运营商。"""
+    if not ips:
+        return {}
+    url = "http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,regionName,city,isp"
+    payload = json.dumps(ips[:100]).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "hy2-aio",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            rows = json.loads(response.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    resolved: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("status") != "success":
+            continue
+        query = str(row.get("query") or "").strip()
+        if not query:
+            continue
+        loc = format_ip_location(
+            country_code=str(row.get("countryCode") or ""),
+            country=str(row.get("country") or ""),
+            region=str(row.get("regionName") or ""),
+            city=str(row.get("city") or ""),
+            isp=str(row.get("isp") or ""),
+        )
+        if loc:
+            resolved[query] = loc
+    return resolved
+
+
+def fetch_ip_location_fallback(ip: str, timeout: float = 2.0) -> str:
+    """批量接口不可用时的单 IP 兜底查询。"""
+    url = f"https://ipwho.is/{urllib.parse.quote(ip, safe=':')}"
+    request = urllib.request.Request(url, headers={"User-Agent": "hy2-aio"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return ""
+    if not isinstance(data, dict) or data.get("success") is False:
+        return ""
+    connection = data.get("connection") if isinstance(data.get("connection"), dict) else {}
+    return format_ip_location(
+        country_code=str(data.get("country_code") or ""),
+        country=str(data.get("country") or ""),
+        region=str(data.get("region") or ""),
+        city=str(data.get("city") or ""),
+        isp=str(connection.get("isp") or connection.get("org") or ""),
+    )
+
+
+def lookup_ip_locations(ips: list[str]) -> dict[str, str]:
+    """查询一组 IP 的归属地（带内存缓存与 TTL，绝不抛异常阻塞接口）。"""
+    now = time.time()
+    result: dict[str, str] = {}
+    missing: list[str] = []
+    seen: set[str] = set()
+
+    for raw in ips:
+        ip = str(raw or "").strip()
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        local_label = classify_non_global_ip(ip)
+        if local_label is not None:
+            result[ip] = local_label
+            continue
+        with _IP_GEO_LOCK:
+            cached = _IP_GEO_CACHE.get(ip)
+        if cached is not None:
+            loc, stamp = cached
+            ttl = IP_GEO_CACHE_TTL if loc else IP_GEO_FAILURE_TTL
+            if now - stamp < ttl:
+                result[ip] = loc
+                continue
+        missing.append(ip)
+
+    if not missing:
+        return result
+
+    batch = fetch_ip_locations_batch(missing)
+    unresolved = [ip for ip in missing if ip not in batch]
+    if not batch and unresolved:
+        # 仅在批量接口整体失败时少量兜底，避免拖慢面板弹窗打开
+        for ip in unresolved[:5]:
+            loc = fetch_ip_location_fallback(ip)
+            if loc:
+                batch[ip] = loc
+
+    stamp = time.time()
+    with _IP_GEO_LOCK:
+        if len(_IP_GEO_CACHE) + len(missing) > IP_GEO_CACHE_MAX:
+            _IP_GEO_CACHE.clear()
+        for ip in missing:
+            loc = batch.get(ip, "")
+            _IP_GEO_CACHE[ip] = (loc, stamp)
+            result[ip] = loc
+    return result
+
+
 def user_traffic_analysis(username: str) -> dict[str, Any]:
     username = str(username or "").strip()
     if not USERNAME_PATTERN.fullmatch(username):
@@ -1493,6 +1666,14 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
                 "down": item["down"],
                 "total": delta_total,
             }
+    visible_clients = client_ips[:CLIENT_IP_MAX]
+    ip_locations = lookup_ip_locations(
+        [egress, *(item["ip"] for item in visible_clients)]
+    )
+    for item in visible_clients:
+        loc = ip_locations.get(item["ip"], "")
+        if loc:
+            item["location"] = loc
     return {
         "username": username,
         "month": {
@@ -1506,7 +1687,8 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
         "has_history": bool(series),
         "peak": peak,
         "egress_ip": egress,
-        "client_ips": client_ips[:CLIENT_IP_MAX],
+        "egress_location": ip_locations.get(egress, ""),
+        "client_ips": visible_clients,
         "live": live,
         "sites": sites_for_user(username),
         "online": int(snapshot.get("online", 0) or 0),
