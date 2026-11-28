@@ -66,6 +66,7 @@ MODE_FILE = Path("/etc/hy2-aio/client-mode.json")
 HYSTERIA_CONFIG = Path("/etc/hysteria/config.yaml")
 STATE_DIR = Path("/var/lib/hy2-aio")
 STATE_FILE = STATE_DIR / "state.json"
+SUB_CLIENTS_FILE = STATE_DIR / "sub-clients.json"
 APPLY_ERROR_FILE = STATE_DIR / "apply-error.txt"
 BACKUP_DIR = STATE_DIR / "backups"
 BACKUP_ROOT = Path("/")
@@ -1455,31 +1456,133 @@ def classify_non_global_ip(ip: str) -> Optional[str]:
     return None
 
 
+_CN_ISP_MAP = (
+    (("china telecom", "chinanet", "chinatelecom", "电信"), "电信"),
+    (("china unicom", "cnc group", "china169", "unicom", "联通"), "联通"),
+    (("china mobile", "cmnet", "cmcc", "移动"), "移动"),
+    (("china broadnet", "cbn", "广电"), "广电"),
+    (("cernet", "cstnet", "教育网"), "教育网"),
+    (("alibaba", "aliyun", "阿里云"), "阿里云"),
+    (("tencent", "腾讯云"), "腾讯云"),
+    (("huawei", "华为云"), "华为云"),
+    (("amazon", "aws"), "AWS"),
+    (("google",), "Google Cloud"),
+    (("cloudflare",), "Cloudflare"),
+    (("oracle",), "Oracle Cloud"),
+    (("digitalocean",), "DigitalOcean"),
+    (("vultr", "choopa"), "Vultr"),
+    (("linode", "akamai"), "Linode"),
+    (("microsoft", "azure"), "Azure"),
+)
+_HOSTING_ISPS = {
+    "阿里云",
+    "腾讯云",
+    "华为云",
+    "AWS",
+    "Google Cloud",
+    "Cloudflare",
+    "Oracle Cloud",
+    "DigitalOcean",
+    "Vultr",
+    "Linode",
+    "Azure",
+}
+_CN_RESIDENTIAL_ISPS = {"电信", "联通", "移动", "广电"}
+
+
+def normalize_ip_isp(isp: str) -> str:
+    """将常见中英文运营商归一为简洁中文/云厂商简称，避免冗长英文后缀。"""
+    text = str(isp or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    for keywords, label in _CN_ISP_MAP:
+        if any(key in lower for key in keywords):
+            return label
+    # 已经是纯中文短运营商名时保留，其余生僻英文 ISP 不展示
+    if re.fullmatch(r"[\u4e00-\u9fff]{2,8}", text):
+        return text
+    return ""
+
+
+def classify_ip_network_type(
+    country_code: str,
+    isp_label: str,
+    mobile: bool = False,
+    hosting: bool = False,
+) -> str:
+    if mobile:
+        return "移动网络"
+    if hosting or isp_label in _HOSTING_ISPS:
+        return "机房"
+    if str(country_code or "").upper() == "CN" and isp_label in _CN_RESIDENTIAL_ISPS:
+        return "家宽"
+    return ""
+
+
 def format_ip_location(
     country_code: str = "",
     country: str = "",
     region: str = "",
     city: str = "",
+    district: str = "",
     isp: str = "",
+    mobile: bool = False,
+    hosting: bool = False,
 ) -> str:
-    del isp
     parts: list[str] = []
-    for piece in (country, region, city):
+    for piece in (country, region, city, district):
         cleaned = str(piece or "").strip()
         if cleaned and cleaned not in parts:
             parts.append(cleaned)
     place = " ".join(parts)
     flag = country_code_to_flag(country_code)
     if flag and place:
-        return f"{flag} {place}"
-    return flag or place
+        place = f"{flag} {place}"
+    elif flag:
+        place = flag
+
+    isp_label = normalize_ip_isp(isp)
+    net_type = classify_ip_network_type(country_code, isp_label, mobile=mobile, hosting=hosting)
+    tags = [tag for tag in (place, isp_label, net_type) if tag]
+    return " · ".join(tags)
+
+
+def fetch_cn_ip_detail(ip: str, timeout: float = 1.5) -> dict[str, str]:
+    """补充查询中国大陆 IP 的省/市/区县与中文运营商（参考 ping0 粒度）。"""
+    url = f"https://whois.pconline.com.cn/ipJson.jsp?ip={urllib.parse.quote(ip, safe=':')}&json=true"
+    request = urllib.request.Request(url, headers={"User-Agent": "hy2-aio"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("gb18030", errors="replace").strip()
+            data = json.loads(raw)
+    except Exception:
+        return {}
+    if not isinstance(data, dict) or data.get("err"):
+        return {}
+    province = str(data.get("pro") or "").strip().rstrip("省市")
+    city = str(data.get("city") or "").strip().rstrip("市")
+    district = str(data.get("region") or "").strip()
+    addr = str(data.get("addr") or "").strip()
+    isp = ""
+    if " " in addr:
+        isp = addr.rsplit(" ", 1)[-1].strip()
+    return {
+        "region": province,
+        "city": city,
+        "district": district,
+        "isp": isp,
+    }
 
 
 def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, str]:
-    """通过 ip-api.com 批量接口一次查询多个公网 IP 的中文归属地。"""
+    """通过 ip-api.com 批量接口一次查询多个公网 IP 的中文归属地、运营商与网络类型。"""
     if not ips:
         return {}
-    url = "http://ip-api.com/batch?lang=zh-CN&fields=status,query,country,countryCode,regionName,city"
+    url = (
+        "http://ip-api.com/batch?lang=zh-CN"
+        "&fields=status,query,country,countryCode,regionName,city,district,isp,mobile,hosting"
+    )
     payload = json.dumps(ips[:100]).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -1498,17 +1601,38 @@ def fetch_ip_locations_batch(ips: list[str], timeout: float = 2.5) -> dict[str, 
     if not isinstance(rows, list):
         return {}
     resolved: dict[str, str] = {}
+    cn_enriched = 0
     for row in rows:
         if not isinstance(row, dict) or row.get("status") != "success":
             continue
         query = str(row.get("query") or "").strip()
         if not query:
             continue
+        cc = str(row.get("countryCode") or "").strip().upper()
+        country = str(row.get("country") or "").strip()
+        region = str(row.get("regionName") or "").strip()
+        city = str(row.get("city") or "").strip()
+        district = str(row.get("district") or "").strip()
+        isp = str(row.get("isp") or "").strip()
+        mobile = bool(row.get("mobile"))
+        hosting = bool(row.get("hosting"))
+        # 国内 IP 缺少区/县时，限量补充精确区县与中文运营商
+        if cc == "CN" and not district and cn_enriched < 6:
+            detail = fetch_cn_ip_detail(query)
+            cn_enriched += 1
+            if detail.get("district"):
+                district = detail["district"]
+            if detail.get("isp") and not normalize_ip_isp(isp):
+                isp = detail["isp"]
         loc = format_ip_location(
-            country_code=str(row.get("countryCode") or ""),
-            country=str(row.get("country") or ""),
-            region=str(row.get("regionName") or ""),
-            city=str(row.get("city") or ""),
+            country_code=cc,
+            country=country,
+            region=region,
+            city=city,
+            district=district,
+            isp=isp,
+            mobile=mobile,
+            hosting=hosting,
         )
         if loc:
             resolved[query] = loc
@@ -1526,12 +1650,142 @@ def fetch_ip_location_fallback(ip: str, timeout: float = 2.0) -> str:
         return ""
     if not isinstance(data, dict) or data.get("success") is False:
         return ""
+    connection = data.get("connection") if isinstance(data.get("connection"), dict) else {}
     return format_ip_location(
         country_code=str(data.get("country_code") or ""),
         country=str(data.get("country") or ""),
         region=str(data.get("region") or ""),
         city=str(data.get("city") or ""),
+        isp=str(connection.get("isp") or connection.get("org") or ""),
     )
+
+
+_SUB_CLIENTS_LOCK = threading.Lock()
+SUB_CLIENT_MAX = 8
+
+
+def parse_subscription_client(user_agent: str) -> tuple[str, str]:
+    """从订阅请求 User-Agent 推断客户端名称与设备平台。"""
+    ua = str(user_agent or "").strip()
+    if not ua:
+        return "未知客户端", ""
+    low = ua.lower()
+
+    platform = ""
+    if "android" in low:
+        platform = "Android"
+    elif any(k in low for k in ("iphone", "ipad", "ios")):
+        platform = "iOS"
+    elif any(k in low for k in ("macintosh", "mac os", "macos", "darwin")):
+        platform = "macOS"
+    elif "windows" in low or "win64" in low or "win32" in low:
+        platform = "Windows"
+    elif "linux" in low:
+        platform = "Linux"
+
+    rules = (
+        ("clashmetaforandroid", "ClashMetaForAndroid", "Android"),
+        ("clashforandroid", "ClashForAndroid", "Android"),
+        ("v2rayng", "v2rayNG", "Android"),
+        ("nekoboxforandroid", "NekoBox", "Android"),
+        ("sagernet", "SagerNet", "Android"),
+        ("surfboard", "Surfboard", "Android"),
+        ("husi", "husi", "Android"),
+        ("exclave", "Exclave", "Android"),
+        ("shadowrocket", "Shadowrocket", "iOS"),
+        ("quantumult", "Quantumult X", "iOS"),
+        ("loon", "Loon", "iOS"),
+        ("stash", "Stash", "iOS/macOS"),
+        ("surge", "Surge", "iOS/macOS"),
+        ("clashx", "ClashX", "macOS"),
+        ("clash-verge", "Clash Verge", ""),
+        ("clash verge", "Clash Verge", ""),
+        ("flclash", "FlClash", ""),
+        ("v2rayn", "v2rayN", "Windows"),
+        ("hiddify", "Hiddify", ""),
+        ("karing", "Karing", ""),
+        ("sfi", "sing-box (iOS)", "iOS"),
+        ("sfm", "sing-box (macOS)", "macOS"),
+        ("sfa", "sing-box (Android)", "Android"),
+        ("sing-box", "sing-box", ""),
+        ("mihomo", "Mihomo", ""),
+        ("clash.meta", "Clash Meta", ""),
+        ("clash", "Clash", ""),
+        ("curl/", "curl", "CLI"),
+        ("wget/", "wget", "CLI"),
+        ("mozilla/", "浏览器", ""),
+    )
+    for needle, name, default_platform in rules:
+        if needle in low:
+            return name, platform or default_platform
+
+    token = ua.split("/", 1)[0].split(" ", 1)[0].strip()
+    return (token[:24] or "未知客户端"), platform
+
+
+def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
+    """记录用户最近拉取订阅的客户端与平台（写入独立文件，不阻塞周期采集锁）。"""
+    username = str(username or "").strip()
+    if not username:
+        return
+    client_name, platform = parse_subscription_client(user_agent)
+    now = iso_now()
+    entry = {
+        "client": client_name,
+        "platform": platform,
+        "ua": str(user_agent or "").strip()[:160],
+        "ip": str(ip or "").strip(),
+        "last_seen": now,
+    }
+    with _SUB_CLIENTS_LOCK:
+        store = read_json(SUB_CLIENTS_FILE, {})
+        if not isinstance(store, dict):
+            store = {}
+        rows = store.get(username)
+        if not isinstance(rows, list):
+            rows = []
+        updated = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and not (
+                str(row.get("client") or "") == client_name
+                and str(row.get("platform") or "") == platform
+            )
+        ]
+        updated.insert(0, entry)
+        store[username] = updated[:SUB_CLIENT_MAX]
+        atomic_json(SUB_CLIENTS_FILE, store)
+        try:
+            os.chmod(SUB_CLIENTS_FILE, 0o640)
+        except OSError:
+            pass
+
+
+def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
+    store = read_json(SUB_CLIENTS_FILE, {})
+    if not isinstance(store, dict):
+        return []
+    rows = store.get(username)
+    if not isinstance(rows, list):
+        return []
+    result: list[dict[str, str]] = []
+    for row in rows[:SUB_CLIENT_MAX]:
+        if not isinstance(row, dict):
+            continue
+        client_name = str(row.get("client") or "").strip()
+        if not client_name:
+            continue
+        result.append(
+            {
+                "client": client_name,
+                "platform": str(row.get("platform") or "").strip(),
+                "ua": str(row.get("ua") or "").strip(),
+                "ip": str(row.get("ip") or "").strip(),
+                "last_seen": str(row.get("last_seen") or "").strip(),
+            }
+        )
+    return result
 
 
 def lookup_ip_locations(ips: list[str]) -> dict[str, str]:
@@ -1658,11 +1912,20 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
                 "total": delta_total,
             }
     visible_clients = client_ips[:CLIENT_IP_MAX]
+    sub_clients = subscription_clients_for_user(username)
     ip_locations = lookup_ip_locations(
-        [egress, *(item["ip"] for item in visible_clients)]
+        [
+            egress,
+            *(item["ip"] for item in visible_clients),
+            *(item["ip"] for item in sub_clients if item.get("ip")),
+        ]
     )
     for item in visible_clients:
         loc = ip_locations.get(item["ip"], "")
+        if loc:
+            item["location"] = loc
+    for item in sub_clients:
+        loc = ip_locations.get(item.get("ip", ""), "")
         if loc:
             item["location"] = loc
     return {
@@ -1680,6 +1943,7 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
         "egress_ip": egress,
         "egress_location": ip_locations.get(egress, ""),
         "client_ips": visible_clients,
+        "sub_clients": sub_clients,
         "live": live,
         "sites": sites_for_user(username),
         "online": int(snapshot.get("online", 0) or 0),
@@ -1722,6 +1986,16 @@ def forget_user_side_state(username: str) -> None:
             for key in [item for item in list(stream_bytes) if str(item).startswith(prefix)]:
                 stream_bytes.pop(key, None)
         atomic_json(STATE_FILE, state)
+    with _SUB_CLIENTS_LOCK:
+        if SUB_CLIENTS_FILE.exists():
+            sub_store = read_json(SUB_CLIENTS_FILE, {})
+            if isinstance(sub_store, dict) and username in sub_store:
+                sub_store.pop(username, None)
+                atomic_json(SUB_CLIENTS_FILE, sub_store)
+                try:
+                    os.chmod(SUB_CLIENTS_FILE, 0o640)
+                except OSError:
+                    pass
 
 
 def users_fingerprint(users: dict[str, Any]) -> str:
@@ -2248,6 +2522,10 @@ class Handler(BaseHTTPRequestHandler):
             body, content_type = subscription_body(
                 fmt, env, username, str(info["password"]), info, user_agent=ua, sbver=sbver
             )
+            try:
+                record_subscription_client(username, ua, client_ip(self))
+            except Exception:
+                pass
             # Clash traffic bar must match panel "整机套餐" (NIC counters), not per-user HY2.
             cached = read_json(DATA_FILE, {})
             traffic = cached.get("server", {}).get("traffic", {})

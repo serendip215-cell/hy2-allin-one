@@ -290,6 +290,10 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
 .client-card .meta{font-size:13px;color:var(--faint);margin-top:4px}
+.sub-clients{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.sub-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface-2);font-size:12.5px;color:var(--text)}
+.sub-pill .plat{color:var(--accent);font-weight:600}
+.sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:12px}
 .week-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;flex:1}
 .week-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);display:flex;flex-direction:column;min-width:0}
 .week-card .label{font-size:12.5px;color:var(--muted);font-weight:600}
@@ -695,6 +699,7 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
           </div>
           <div id="trafficEgress" class="traffic-egress">
             <div id="trafficEgressLine">出口 IP：--</div>
+            <div id="trafficSubClients" class="sub-clients"></div>
             <div id="trafficClient">客户端：--</div>
             <div id="trafficClients" class="client-cards"></div>
           </div>
@@ -1106,6 +1111,7 @@ async function openTraffic(username){
   if($("trafficLastSession"))$("trafficLastSession").textContent="--";
   if($("trafficSessionCount"))$("trafficSessionCount").textContent="--";
   $("trafficEgressLine").textContent="出口 IP：--";
+  if($("trafficSubClients"))clearNode($("trafficSubClients"));
   $("trafficClient").textContent="客户端：--";
   if($("trafficClients"))clearNode($("trafficClients"));
   clearNode($("trafficLive"));
@@ -1431,6 +1437,7 @@ function renderDestinations(data){
   $("trafficClient").textContent=siteCount||liveCount||(data.client_ips||[]).length
     ?("客户端 "+((data.client_ips||[]).length||0)+" 个地址")
     :"客户端：暂无记录";
+  renderSubClients(data.sub_clients||[]);
   renderClientCards(data.client_ips||[], liveList);
   renderSiteBars(siteList);
   renderSiteMix(groupSitesByRoot(siteList));
@@ -1473,6 +1480,23 @@ function renderWeekSplit(series,hasSeries){
     else if(weekend>weekday)hint.textContent=weekday?"周末大约是工作日的 "+(weekend/weekday).toFixed(1)+" 倍。":"近 7 日用量都在周末。";
     else hint.textContent="近 7 日工作日和周末差不多。";
   }
+}
+function renderSubClients(list){
+  const root=$("trafficSubClients");
+  if(!root)return;
+  clearNode(root);
+  if(!list||!list.length){
+    root.append(el("span",{className:"hint",text:"订阅客户端：更新一次订阅后可识别 App 与系统平台"}));
+    return;
+  }
+  root.append(el("span",{className:"hint",text:"订阅客户端：",style:{alignSelf:"center"}}));
+  list.forEach(item=>{
+    const tip=[item.ua,item.ip,item.location].filter(Boolean).join(" · ");
+    const parts=[el("span",{text:item.client||"未知客户端"})];
+    if(item.platform)parts.push(el("span",{className:"plat",text:item.platform}));
+    if(item.last_seen)parts.push(el("span",{className:"ago",text:relTime(item.last_seen)}));
+    root.append(el("span",{className:"sub-pill",title:tip},...parts));
+  });
 }
 function renderClientCards(list,live){
   const root=$("trafficClients");

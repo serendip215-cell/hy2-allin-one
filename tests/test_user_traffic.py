@@ -796,19 +796,53 @@ class ClientIpAndSortTests(unittest.TestCase):
     def test_ip_location_formatting_and_non_global_classification(self):
         fmt = self.namespace["format_ip_location"]
         self.assertEqual(
-            fmt("CN", "中国", "陕西", "西安", "China Telecom"),
-            "🇨🇳 中国 陕西 西安",
+            fmt("CN", "中国", "陕西", "西安", "雁塔区", "CNC Group CHINA169 Shannxi Province"),
+            "🇨🇳 中国 陕西 西安 雁塔区 · 联通 · 家宽",
         )
-        # 省市同名或国家城市同名时自动去重，且不拼接英文运营商
         self.assertEqual(
-            fmt("SG", "新加坡", "新加坡", "新加坡", "Amazon"),
-            "🇸🇬 新加坡",
+            fmt("CN", "中国", "浙江", "杭州", "", "China Telecom", mobile=True),
+            "🇨🇳 中国 浙江 杭州 · 电信 · 移动网络",
+        )
+        # 省市同名或国家城市同名时自动去重，机房/云厂商自动标注
+        self.assertEqual(
+            fmt("SG", "新加坡", "新加坡", "新加坡", "", "Amazon.com, Inc.", hosting=True),
+            "🇸🇬 新加坡 · AWS · 机房",
+        )
+        # 生僻英文 ISP 不拼接，保持界面干净
+        self.assertEqual(
+            fmt("JP", "日本", "东京", "东京", "", "Some Random Local Transit Ltd"),
+            "🇯🇵 日本 东京",
         )
         classify = self.namespace["classify_non_global_ip"]
         self.assertEqual(classify("127.0.0.1"), "本机回环")
         self.assertEqual(classify("192.168.1.10"), "局域网")
         self.assertEqual(classify("198.51.100.40"), "")
         self.assertIsNone(classify("113.200.174.49"))
+
+    def test_subscription_client_parsing_recording_and_exposure(self):
+        parse = self.namespace["parse_subscription_client"]
+        self.assertEqual(parse("ClashMetaForAndroid/2.11.5.Meta"), ("ClashMetaForAndroid", "Android"))
+        self.assertEqual(parse("Shadowrocket/2400 CFNetwork/1496"), ("Shadowrocket", "iOS"))
+        self.assertEqual(parse("clash-verge/v2.2.0 (Macintosh; Mac OS X)"), ("Clash Verge", "macOS"))
+        self.assertEqual(parse("v2rayNG/1.9.10"), ("v2rayNG", "Android"))
+
+        sub_file = self.root / "sub-clients.json"
+        self.namespace["SUB_CLIENTS_FILE"] = sub_file
+        self.namespace["record_subscription_client"]("alice", "ClashMetaForAndroid/2.11.5.Meta", "198.51.100.40")
+        self.namespace["record_subscription_client"]("alice", "Shadowrocket/2400 CFNetwork/1496", "198.51.100.41")
+
+        self.namespace["hy2_is_off"] = lambda: True
+        payload = self.namespace["user_traffic_analysis"]("alice")
+        clients = [(row["client"], row["platform"]) for row in payload["sub_clients"]]
+        self.assertEqual(clients, [("Shadowrocket", "iOS"), ("ClashMetaForAndroid", "Android")])
+
+        # 删用户时同步清理订阅客户端记录
+        self.namespace["forget_user_side_state"]("alice")
+        self.assertEqual(self.namespace["subscription_clients_for_user"]("alice"), [])
+
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("trafficSubClients", panel)
+        self.assertIn("renderSubClients", panel)
 
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
