@@ -928,6 +928,20 @@ class ClientIpAndSortTests(unittest.TestCase):
         reset_sub("alice")
         self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0", "223.160.174.58"))
 
+        # X-HWID 硬件指纹：同一设备跨完全不同 IP 依然放行，同 Wi-Fi 下不同 HWID 严格拦截
+        reset_sub("alice")
+        one_limit = {"max_sub_devices": 1}
+        hdr_a = {"X-HWID": "dev-aaa-111", "X-Device-OS": "macOS", "X-Device-Model": "MacBook Pro"}
+        hdr_b = {"X-HWID": "dev-bbb-222", "X-Device-OS": "macOS", "X-Device-Model": "MacBook Air"}
+        self.assertIsNone(check_sub("alice", one_limit, "FlClash/0.8", "113.200.174.49", headers=hdr_a))
+        record_sub("alice", "FlClash/0.8", "113.200.174.49", headers=hdr_a)
+        # 同一 HWID 换到完全不同城市/网段依然放行
+        self.assertIsNone(check_sub("alice", one_limit, "FlClash/0.8", "36.113.181.237", headers=hdr_a))
+        # 同一 Wi-Fi IP 下的另一台 HWID 设备被拒绝
+        self.assertIsNotNone(check_sub("alice", one_limit, "FlClash/0.8", "113.200.174.49", headers=hdr_b))
+        saved_clients = self.namespace["subscription_clients_for_user"]("alice")
+        self.assertEqual(saved_clients[0]["platform"], "macOS · MacBook Pro")
+
         # 方案 B：同时在线设备超限时自动踢下线
         kicked: list[list[str]] = []
         orig_kick = self.namespace["kick_users"]

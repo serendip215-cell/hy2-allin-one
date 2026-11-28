@@ -1829,12 +1829,65 @@ def subscription_ip_key(ip: str) -> str:
     return str(ipaddress.ip_network(f"{addr}/48", strict=False))
 
 
-def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
-    """记录用户最近拉取订阅的客户端与平台（写入独立文件，不阻塞周期采集锁）。"""
+def extract_subscription_hwid(headers: Any) -> dict[str, str]:
+    """解析现代代理客户端（Happ/FlClash/Karing/Hiddify 等）上报的 X-HWID 硬件指纹头。"""
+    if headers is None or not hasattr(headers, "get"):
+        return {"hwid": "", "os": "", "model": ""}
+
+    def _get_ci(name: str) -> str:
+        val = headers.get(name)
+        if val is None and isinstance(headers, dict):
+            low = name.lower()
+            for k, v in headers.items():
+                if str(k).lower() == low:
+                    val = v
+                    break
+        return str(val or "").strip()
+
+    hwid = _get_ci("X-HWID")[:128]
+    dev_os = _get_ci("X-Device-OS")[:40]
+    dev_model = _get_ci("X-Device-Model")[:60]
+    return {"hwid": hwid, "os": dev_os, "model": dev_model}
+
+
+def _platform_from_hwid(dev_os: str, dev_model: str, fallback: str) -> str:
+    os_low = dev_os.lower()
+    os_label = ""
+    if "ios" in os_low or "iphone" in os_low:
+        os_label = "iOS"
+    elif "ipad" in os_low:
+        os_label = "iPad"
+    elif "android" in os_low:
+        os_label = "Android"
+    elif "mac" in os_low or "darwin" in os_low:
+        os_label = "macOS"
+    elif "win" in os_low:
+        os_label = "Windows"
+    elif "linux" in os_low:
+        os_label = "Linux"
+    elif dev_os:
+        os_label = dev_os
+
+    if dev_model and os_label and os_label.lower() not in dev_model.lower():
+        return f"{os_label} · {dev_model}"
+    if dev_model:
+        return dev_model
+    if os_label:
+        return os_label
+    return fallback
+
+
+def record_subscription_client(
+    username: str, user_agent: str, ip: str, headers: Any = None
+) -> None:
+    """记录用户最近拉取订阅的客户端与平台（优先按 X-HWID 绑定硬件设备）。"""
     username = str(username or "").strip()
     if not username:
         return
     client_name, platform = parse_subscription_client(user_agent)
+    hwid_info = extract_subscription_hwid(headers)
+    hwid = hwid_info["hwid"]
+    platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
     ip_clean = str(ip or "").strip()
     net_key = subscription_ip_key(ip_clean)
     now = iso_now()
@@ -1844,6 +1897,7 @@ def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
         "ua": str(user_agent or "").strip()[:160],
         "ip": ip_clean,
         "net": net_key,
+        "hwid": hwid,
         "last_seen": now,
     }
     with _SUB_CLIENTS_LOCK:
@@ -1853,19 +1907,21 @@ def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
         rows = store.get(username)
         if not isinstance(rows, list):
             rows = []
-        updated = [
-            row
-            for row in rows
-            if isinstance(row, dict)
-            and not (
+
+        def _same_device(row: dict[str, Any]) -> bool:
+            row_hwid = str(row.get("hwid") or "").strip()
+            if hwid:
+                return bool(row_hwid) and row_hwid == hwid
+            if row_hwid:
+                return False
+            row_net = str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
+            return (
                 str(row.get("client") or "") == client_name
                 and str(row.get("platform") or "") == platform
-                and (
-                    str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
-                )
-                == net_key
+                and row_net == net_key
             )
-        ]
+
+        updated = [row for row in rows if isinstance(row, dict) and not _same_device(row)]
         updated.insert(0, entry)
         store[username] = updated[:SUB_CLIENT_MAX]
         atomic_json(SUB_CLIENTS_FILE, store)
@@ -1901,6 +1957,8 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
                 "platform": platform,
                 "ua": ua,
                 "ip": str(row.get("ip") or "").strip(),
+                "net": str(row.get("net") or "").strip(),
+                "hwid": str(row.get("hwid") or "").strip(),
                 "last_seen": str(row.get("last_seen") or "").strip(),
             }
         )
@@ -2073,16 +2131,30 @@ def reset_subscription_clients(username: str) -> None:
 
 
 def check_subscription_device_limit(
-    username: str, info: dict[str, Any], user_agent: str, ip: str = ""
+    username: str,
+    info: dict[str, Any],
+    user_agent: str,
+    ip: str = "",
+    headers: Any = None,
 ) -> Optional[str]:
-    """校验订阅导入设备上限（方案 A）：按 (客户端, 平台, IP 网段) 识别设备。"""
+    """校验订阅导入设备上限（方案 A）：有 X-HWID 优先按硬件指纹识别，否则按 (客户端, 平台, IP 网段)。"""
     limit = user_max_sub_devices(info)
     if limit <= 0:
         return None
     client_name, platform = parse_subscription_client(user_agent)
+    hwid_info = extract_subscription_hwid(headers)
+    hwid = hwid_info["hwid"]
+    platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
     net_key = subscription_ip_key(ip)
     existing = subscription_clients_for_user(username)
     for row in existing:
+        row_hwid = str(row.get("hwid") or "").strip()
+        if hwid:
+            if row_hwid and row_hwid == hwid:
+                return None
+            continue
+        if row_hwid:
+            continue
         row_net = str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
         if (
             row.get("client") == client_name
@@ -3156,17 +3228,30 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(raw_path.split("?", 1)[1] if "?" in raw_path else "")
             ua = self.headers.get("User-Agent", "")
             req_ip = client_ip(self)
-            limit_error = check_subscription_device_limit(username, info, ua, req_ip)
+            limit_error = check_subscription_device_limit(
+                username, info, ua, req_ip, headers=self.headers
+            )
             if limit_error:
                 client_name, platform = parse_subscription_client(ua)
+                hwid_info = extract_subscription_hwid(self.headers)
+                platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
                 dev_desc = f"{client_name} / {platform}" if platform else client_name
+                dedup_id = hwid_info["hwid"] or subscription_ip_key(req_ip)
                 notify_event(
                     "device_limit",
-                    f"sub_limit:{username}:{dev_desc}:{subscription_ip_key(req_ip)}",
+                    f"sub_limit:{username}:{dev_desc}:{dedup_id}",
                     "HY2 订阅导入被拒",
                     f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc} · {req_ip}）拉取订阅。",
                 )
-                self.send_json(403, {"ok": False, "error": limit_error})
+                body_err = json.dumps({"ok": False, "error": limit_error}, ensure_ascii=False).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("X-Hwid-Max-Devices-Reached", "true")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body_err)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body_err)
                 return
             forced = normalize_subscription_format((query.get("fmt") or [""])[0])
             sbver = (query.get("sbver") or [""])[0]
@@ -3175,7 +3260,7 @@ class Handler(BaseHTTPRequestHandler):
                 fmt, env, username, str(info["password"]), info, user_agent=ua, sbver=sbver
             )
             try:
-                record_subscription_client(username, ua, client_ip(self))
+                record_subscription_client(username, ua, req_ip, headers=self.headers)
             except Exception:
                 pass
             # Clash traffic bar must match panel "整机套餐" (NIC counters), not per-user HY2.
