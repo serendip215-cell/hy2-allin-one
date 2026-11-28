@@ -870,10 +870,11 @@ class ClientIpAndSortTests(unittest.TestCase):
 
     def test_subscription_client_parsing_recording_and_exposure(self):
         parse = self.namespace["parse_subscription_client"]
-        self.assertEqual(parse("ClashMetaForAndroid/2.11.5.Meta"), ("ClashMetaForAndroid", "Android"))
-        self.assertEqual(parse("Shadowrocket/2400 CFNetwork/1496"), ("Shadowrocket", "iOS"))
-        self.assertEqual(parse("clash-verge/v2.2.0 (Macintosh; Mac OS X)"), ("Clash Verge", "macOS"))
-        self.assertEqual(parse("v2rayNG/1.9.10"), ("v2rayNG", "Android"))
+        self.assertEqual(parse("ClashMetaForAndroid/2.11.5.Meta"), ("ClashMetaForAndroid", "Android 手机"))
+        self.assertEqual(parse("Shadowrocket/2400 CFNetwork/1496"), ("Shadowrocket", "iOS 设备"))
+        self.assertEqual(parse("clash-verge/v2.2.0 (Macintosh; Mac OS X)"), ("Clash Verge", "macOS 电脑"))
+        self.assertEqual(parse("clash-verge/v2.2.0"), ("Clash Verge", "电脑端"))
+        self.assertEqual(parse("v2rayNG/1.9.10"), ("v2rayNG", "Android 手机"))
 
         sub_file = self.root / "sub-clients.json"
         self.namespace["SUB_CLIENTS_FILE"] = sub_file
@@ -883,7 +884,7 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.namespace["hy2_is_off"] = lambda: True
         payload = self.namespace["user_traffic_analysis"]("alice")
         clients = [(row["client"], row["platform"]) for row in payload["sub_clients"]]
-        self.assertEqual(clients, [("Shadowrocket", "iOS"), ("ClashMetaForAndroid", "Android")])
+        self.assertEqual(clients, [("Shadowrocket", "iOS 设备"), ("ClashMetaForAndroid", "Android 手机")])
 
         # 删用户时同步清理订阅客户端记录
         self.namespace["forget_user_side_state"]("alice")

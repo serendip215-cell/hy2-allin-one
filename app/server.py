@@ -1678,46 +1678,48 @@ def parse_subscription_client(user_agent: str) -> tuple[str, str]:
 
     platform = ""
     if "android" in low:
-        platform = "Android"
-    elif any(k in low for k in ("iphone", "ipad", "ios")):
-        platform = "iOS"
+        platform = "Android 手机"
+    elif "ipad" in low:
+        platform = "iPad"
+    elif any(k in low for k in ("iphone", "ios")):
+        platform = "iOS 设备"
     elif any(k in low for k in ("macintosh", "mac os", "macos", "darwin")):
-        platform = "macOS"
+        platform = "macOS 电脑"
     elif "windows" in low or "win64" in low or "win32" in low:
-        platform = "Windows"
+        platform = "Windows 电脑"
     elif "linux" in low:
         platform = "Linux"
 
     rules = (
-        ("clashmetaforandroid", "ClashMetaForAndroid", "Android"),
-        ("clashforandroid", "ClashForAndroid", "Android"),
-        ("v2rayng", "v2rayNG", "Android"),
-        ("nekoboxforandroid", "NekoBox", "Android"),
-        ("sagernet", "SagerNet", "Android"),
-        ("surfboard", "Surfboard", "Android"),
-        ("husi", "husi", "Android"),
-        ("exclave", "Exclave", "Android"),
-        ("shadowrocket", "Shadowrocket", "iOS"),
-        ("quantumult", "Quantumult X", "iOS"),
-        ("loon", "Loon", "iOS"),
-        ("stash", "Stash", "iOS/macOS"),
-        ("surge", "Surge", "iOS/macOS"),
-        ("clashx", "ClashX", "macOS"),
-        ("clash-verge", "Clash Verge", ""),
-        ("clash verge", "Clash Verge", ""),
-        ("flclash", "FlClash", ""),
-        ("v2rayn", "v2rayN", "Windows"),
-        ("hiddify", "Hiddify", ""),
-        ("karing", "Karing", ""),
-        ("sfi", "sing-box (iOS)", "iOS"),
-        ("sfm", "sing-box (macOS)", "macOS"),
-        ("sfa", "sing-box (Android)", "Android"),
+        ("clashmetaforandroid", "ClashMetaForAndroid", "Android 手机"),
+        ("clashforandroid", "ClashForAndroid", "Android 手机"),
+        ("v2rayng", "v2rayNG", "Android 手机"),
+        ("nekoboxforandroid", "NekoBox", "Android 手机"),
+        ("sagernet", "SagerNet", "Android 手机"),
+        ("surfboard", "Surfboard", "Android 手机"),
+        ("husi", "husi", "Android 手机"),
+        ("exclave", "Exclave", "Android 手机"),
+        ("shadowrocket", "Shadowrocket", "iOS 设备"),
+        ("quantumult", "Quantumult X", "iOS 设备"),
+        ("loon", "Loon", "iOS 设备"),
+        ("stash", "Stash", "Apple 设备"),
+        ("surge", "Surge", "Apple 设备"),
+        ("clashx", "ClashX", "macOS 电脑"),
+        ("clash-verge", "Clash Verge", "电脑端"),
+        ("clash verge", "Clash Verge", "电脑端"),
+        ("flclash", "FlClash", "多端"),
+        ("v2rayn", "v2rayN", "Windows 电脑"),
+        ("hiddify", "Hiddify", "多端"),
+        ("karing", "Karing", "多端"),
+        ("sfi", "sing-box", "iOS 设备"),
+        ("sfm", "sing-box", "macOS 电脑"),
+        ("sfa", "sing-box", "Android 手机"),
         ("sing-box", "sing-box", ""),
         ("mihomo", "Mihomo", ""),
         ("clash.meta", "Clash Meta", ""),
         ("clash", "Clash", ""),
-        ("curl/", "curl", "CLI"),
-        ("wget/", "wget", "CLI"),
+        ("curl/", "curl", "命令行"),
+        ("wget/", "wget", "命令行"),
         ("mozilla/", "浏览器", ""),
     )
     for needle, name, default_platform in rules:
@@ -1779,13 +1781,19 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
         if not isinstance(row, dict):
             continue
         client_name = str(row.get("client") or "").strip()
+        ua = str(row.get("ua") or "").strip()
+        platform = str(row.get("platform") or "").strip()
+        if not platform and ua:
+            parsed_name, parsed_plat = parse_subscription_client(ua)
+            client_name = client_name or parsed_name
+            platform = parsed_plat
         if not client_name:
             continue
         result.append(
             {
                 "client": client_name,
-                "platform": str(row.get("platform") or "").strip(),
-                "ua": str(row.get("ua") or "").strip(),
+                "platform": platform,
+                "ua": ua,
                 "ip": str(row.get("ip") or "").strip(),
                 "last_seen": str(row.get("last_seen") or "").strip(),
             }

@@ -290,10 +290,11 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
 .client-card .meta{font-size:12.5px;color:var(--faint);margin-top:auto;padding-top:6px}
-.sub-clients{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.sub-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface-2);font-size:12.5px;color:var(--text)}
+.sub-clients{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;line-height:1.5}
+.sub-clients .sub-title{font-size:13px;color:var(--muted)}
+.sub-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;line-height:1.5;color:var(--text)}
 .sub-pill .plat{color:var(--accent);font-weight:600}
-.sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:12px}
+.sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:11.5px}
 .week-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;flex:1}
 .week-card{padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);display:flex;flex-direction:column;min-width:0}
 .week-card .label{font-size:12.5px;color:var(--muted);font-weight:600}
@@ -1486,15 +1487,15 @@ function renderSubClients(list){
   if(!root)return;
   clearNode(root);
   if(!list||!list.length){
-    root.append(el("span",{className:"hint",text:"订阅客户端：更新一次订阅后可识别 App 与系统平台"}));
+    root.append(el("span",{className:"sub-title",text:"订阅设备：更新一次订阅后自动识别"}));
     return;
   }
-  root.append(el("span",{className:"hint",text:"订阅客户端：",style:{alignSelf:"center"}}));
+  root.append(el("span",{className:"sub-title",text:"订阅设备："}));
   list.forEach(item=>{
     const tip=[item.ua,item.ip,item.location].filter(Boolean).join(" · ");
     const parts=[el("span",{text:item.client||"未知客户端"})];
-    if(item.platform)parts.push(el("span",{className:"plat",text:item.platform}));
-    if(item.last_seen)parts.push(el("span",{className:"ago",text:relTime(item.last_seen)}));
+    if(item.platform)parts.push(el("span",{className:"plat",text:"· "+item.platform}));
+    if(item.last_seen)parts.push(el("span",{className:"ago",text:"· "+relTime(item.last_seen)}));
     root.append(el("span",{className:"sub-pill",title:tip},...parts));
   });
 }
