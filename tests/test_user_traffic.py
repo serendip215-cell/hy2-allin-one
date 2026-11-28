@@ -896,6 +896,62 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn("SUB_CLIENTS_PREVIEW=3", panel)
         self.assertIn("查看全部 (", panel)
 
+    def test_device_limits_subscription_and_online_enforcement(self):
+        parse_limit = self.namespace["parse_device_limit"]
+        self.assertEqual(parse_limit(""), 0)
+        self.assertEqual(parse_limit(None), 0)
+        self.assertEqual(parse_limit("0"), 0)
+        self.assertEqual(parse_limit("3"), 3)
+        for bad in (-1, 100, "abc", True):
+            with self.assertRaises(ValueError):
+                parse_limit(bad)
+
+        sub_file = self.root / "sub-clients-limit.json"
+        self.namespace["SUB_CLIENTS_FILE"] = sub_file
+        check_sub = self.namespace["check_subscription_device_limit"]
+        record_sub = self.namespace["record_subscription_client"]
+        reset_sub = self.namespace["reset_subscription_clients"]
+
+        info = {"max_sub_devices": 2, "max_online_devices": 2}
+        # 第 1、2 台新设备放行
+        self.assertIsNone(check_sub("alice", info, "Shadowrocket/2400"))
+        record_sub("alice", "Shadowrocket/2400", "198.51.100.10")
+        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0"))
+        record_sub("alice", "clash-verge/v2.2.0", "198.51.100.11")
+        # 已导入设备再次刷新订阅（换 IP 也）放行
+        self.assertIsNone(check_sub("alice", info, "Shadowrocket/2401"))
+        # 第 3 台新设备被拒绝
+        blocked = check_sub("alice", info, "v2rayNG/1.9.10")
+        self.assertIsNotNone(blocked)
+        self.assertIn("2 台", blocked)
+        # 重置后允许重新导入
+        reset_sub("alice")
+        self.assertIsNone(check_sub("alice", info, "v2rayNG/1.9.10"))
+
+        # 方案 B：同时在线设备超限时自动踢下线
+        kicked: list[list[str]] = []
+        orig_kick = self.namespace["kick_users"]
+        try:
+            self.namespace["kick_users"] = lambda names, secret: kicked.append(list(names)) or len(names)
+            users = {
+                "alice": {"max_online_devices": 2, "disabled": False},
+                "bob": {"max_online_devices": 2, "disabled": False},
+                "carol": {"max_online_devices": 0, "disabled": False},
+                "dave": {"max_online_devices": 1, "disabled": True},
+            }
+            online = {"alice": 3, "bob": 2, "carol": 5, "dave": 2}
+            over = self.namespace["enforce_online_device_limits"](users, online, "secret")
+        finally:
+            self.namespace["kick_users"] = orig_kick
+
+        self.assertEqual(over, ["alice"])
+        self.assertEqual(kicked, [["alice"]])
+
+        panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="limitModal"', panel)
+        self.assertIn("api/user/limits", panel)
+        self.assertIn("设备限制", panel)
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []

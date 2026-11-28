@@ -848,8 +848,14 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     "last_active": user_state["last_active"],
                     "client_ip": recent_ips[0]["ip"] if recent_ips else "",
                     "mode": mode_label(client_mode),
+                    "max_sub_devices": user_max_sub_devices(info),
+                    "max_online_devices": user_max_online_devices(info),
+                    "sub_device_count": len(subscription_clients_for_user(username)),
                 }
             )
+
+        if not hy2_is_off() and online:
+            enforce_online_device_limits(users, online, env.get("API_SECRET", ""))
 
         drop_stale_user_state(state, users)
 
@@ -1801,6 +1807,128 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
     return result
 
 
+def parse_device_limit(raw: Any, label: str = "设备上限") -> int:
+    """解析设备数量上限：0 或空表示不限，允许 0..99。"""
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError(f"{label}需为 0（不限）到 99 的整数")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{label}需为 0（不限）到 99 的整数") from error
+    if value < 0 or value > 99:
+        raise ValueError(f"{label}需为 0（不限）到 99 的整数")
+    return value
+
+
+def user_max_sub_devices(info: Any) -> int:
+    if not isinstance(info, dict):
+        return 0
+    try:
+        value = int(info.get("max_sub_devices") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(value, 99))
+
+
+def user_max_online_devices(info: Any) -> int:
+    if not isinstance(info, dict):
+        return 0
+    try:
+        value = int(info.get("max_online_devices") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(value, 99))
+
+
+def reset_subscription_clients(username: str) -> None:
+    username = str(username or "").strip()
+    if not username:
+        return
+    with _SUB_CLIENTS_LOCK:
+        if not SUB_CLIENTS_FILE.exists():
+            return
+        store = read_json(SUB_CLIENTS_FILE, {})
+        if isinstance(store, dict) and username in store:
+            store.pop(username, None)
+            atomic_json(SUB_CLIENTS_FILE, store)
+            try:
+                os.chmod(SUB_CLIENTS_FILE, 0o640)
+            except OSError:
+                pass
+
+
+def check_subscription_device_limit(
+    username: str, info: dict[str, Any], user_agent: str
+) -> Optional[str]:
+    """校验订阅导入设备上限（方案 A）：已记录的同客户端更新放行，新设备超限拒绝。"""
+    limit = user_max_sub_devices(info)
+    if limit <= 0:
+        return None
+    client_name, platform = parse_subscription_client(user_agent)
+    existing = subscription_clients_for_user(username)
+    for row in existing:
+        if row.get("client") == client_name and row.get("platform") == platform:
+            return None
+    if len(existing) >= limit:
+        return f"已达到允许导入设备上限（{limit} 台），请联系管理员调整上限或重置已记录设备"
+    return None
+
+
+def enforce_online_device_limits(
+    users: dict[str, Any], online: dict[str, Any], secret: str
+) -> list[str]:
+    """校验同时在线设备上限（方案 B）：HY2 在线数超限时自动踢下线。"""
+    if not secret or not isinstance(users, dict) or not isinstance(online, dict):
+        return []
+    over_limit: list[str] = []
+    for username, info in users.items():
+        if user_is_disabled(info):
+            continue
+        limit = user_max_online_devices(info)
+        if limit <= 0:
+            continue
+        raw = mapping_get_ci(online, username, users)
+        try:
+            devices = int(raw or 0)
+        except (TypeError, ValueError):
+            devices = 0
+        if devices > limit:
+            over_limit.append(username)
+    if over_limit:
+        try:
+            kick_users(over_limit, secret)
+            print(
+                f"[hy2-aio] online device limit exceeded, kicked: {', '.join(over_limit)}",
+                flush=True,
+            )
+        except Exception as error:
+            print(f"[hy2-aio] online limit kick failed: {error}", flush=True)
+    return over_limit
+
+
+def _quick_enforce_online_limits() -> None:
+    """周期采集间隙的轻量巡检：仅在存在配置了在线上限的用户时才请求本地 /online。"""
+    if hy2_is_off():
+        return
+    try:
+        users = load_users()
+        if not any(
+            not user_is_disabled(info) and user_max_online_devices(info) > 0
+            for info in users.values()
+        ):
+            return
+        secret = load_env().get("API_SECRET", "")
+        if not secret:
+            return
+        online = hysteria_api("/online", secret, attempts=1, delay=0.1)
+        if isinstance(online, dict):
+            enforce_online_device_limits(users, online, secret)
+    except Exception:
+        return
+
+
 def lookup_ip_locations(ips: list[str]) -> dict[str, str]:
     """查询一组 IP 的归属地（带内存缓存与 TTL，绝不抛异常阻塞接口）。"""
     now = time.time()
@@ -2052,6 +2180,9 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
                 "last_active": str(prev.get("last_active") or "从未") if kept else "从未",
                 "client_ip": str(prev.get("client_ip") or "") if kept else "",
                 "mode": str(prev.get("mode") or "BBR 自动估速") if kept else "BBR 自动估速",
+                "max_sub_devices": user_max_sub_devices(info),
+                "max_online_devices": user_max_online_devices(info),
+                "sub_device_count": len(subscription_clients_for_user(username)),
             }
         )
     data["users"] = output
@@ -2529,6 +2660,10 @@ class Handler(BaseHTTPRequestHandler):
             raw_path = getattr(self, "path", "") or ""
             query = urllib.parse.parse_qs(raw_path.split("?", 1)[1] if "?" in raw_path else "")
             ua = self.headers.get("User-Agent", "")
+            limit_error = check_subscription_device_limit(username, info, ua)
+            if limit_error:
+                self.send_json(403, {"ok": False, "error": limit_error})
+                return
             forced = normalize_subscription_format((query.get("fmt") or [""])[0])
             sbver = (query.get("sbver") or [""])[0]
             fmt = forced or subscription_format_from_ua(ua)
@@ -2650,6 +2785,25 @@ class Handler(BaseHTTPRequestHandler):
                     lambda info: info.update({"note": note}),
                     apply_hysteria=False,
                 )
+            elif action == "limits":
+                max_sub = parse_device_limit(payload.get("max_sub_devices"), "导入设备上限")
+                max_online = parse_device_limit(payload.get("max_online_devices"), "在线设备上限")
+                reset_sub = bool(payload.get("reset_sub_clients"))
+                if reset_sub:
+                    reset_subscription_clients(username)
+                data = apply_user_change(
+                    username,
+                    lambda info: info.update(
+                        {
+                            "max_sub_devices": max_sub,
+                            "max_online_devices": max_online,
+                        }
+                    ),
+                    apply_hysteria=False,
+                )
+                if reset_sub:
+                    # 即使上限数字没变，重置已导入设备后也要刷新面板快照
+                    publish_users_to_panel(load_users(), iso_now())
             elif action == "disable":
                 data = apply_user_change(username, lambda info: info.update({"disabled": True}))
             elif action == "enable":
@@ -2872,6 +3026,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path in (
                 "/user/note",
+                "/user/limits",
                 "/user/disable",
                 "/user/enable",
                 "/user/add",
@@ -2924,7 +3079,9 @@ def collector_loop() -> None:
             threading.Thread(
                 target=_sync_rulesets_background, daemon=True, name="hy2-aio-rules-sync"
             ).start()
-        time.sleep(60)
+        for _ in range(4):
+            time.sleep(15)
+            _quick_enforce_online_limits()
 
 
 def main() -> None:
