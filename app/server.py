@@ -1813,18 +1813,37 @@ def parse_subscription_client(user_agent: str) -> tuple[str, str]:
     return (token[:24] or "未知客户端"), platform
 
 
+def subscription_ip_key(ip: str) -> str:
+    """将客户端 IP 归并到网段指纹（IPv4 /24、IPv6 /48）：
+    既区分不同网络/不同用户的同款客户端，又容忍同一宽带/CGNAT 末段 IP 漂移。
+    """
+    text = str(ip or "").strip()
+    if not text:
+        return ""
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return text
+    if addr.version == 4:
+        return str(ipaddress.ip_network(f"{addr}/24", strict=False))
+    return str(ipaddress.ip_network(f"{addr}/48", strict=False))
+
+
 def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
     """记录用户最近拉取订阅的客户端与平台（写入独立文件，不阻塞周期采集锁）。"""
     username = str(username or "").strip()
     if not username:
         return
     client_name, platform = parse_subscription_client(user_agent)
+    ip_clean = str(ip or "").strip()
+    net_key = subscription_ip_key(ip_clean)
     now = iso_now()
     entry = {
         "client": client_name,
         "platform": platform,
         "ua": str(user_agent or "").strip()[:160],
-        "ip": str(ip or "").strip(),
+        "ip": ip_clean,
+        "net": net_key,
         "last_seen": now,
     }
     with _SUB_CLIENTS_LOCK:
@@ -1841,6 +1860,10 @@ def record_subscription_client(username: str, user_agent: str, ip: str) -> None:
             and not (
                 str(row.get("client") or "") == client_name
                 and str(row.get("platform") or "") == platform
+                and (
+                    str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
+                )
+                == net_key
             )
         ]
         updated.insert(0, entry)
@@ -2050,16 +2073,22 @@ def reset_subscription_clients(username: str) -> None:
 
 
 def check_subscription_device_limit(
-    username: str, info: dict[str, Any], user_agent: str
+    username: str, info: dict[str, Any], user_agent: str, ip: str = ""
 ) -> Optional[str]:
-    """校验订阅导入设备上限（方案 A）：已记录的同客户端更新放行，新设备超限拒绝。"""
+    """校验订阅导入设备上限（方案 A）：按 (客户端, 平台, IP 网段) 识别设备。"""
     limit = user_max_sub_devices(info)
     if limit <= 0:
         return None
     client_name, platform = parse_subscription_client(user_agent)
+    net_key = subscription_ip_key(ip)
     existing = subscription_clients_for_user(username)
     for row in existing:
-        if row.get("client") == client_name and row.get("platform") == platform:
+        row_net = str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
+        if (
+            row.get("client") == client_name
+            and row.get("platform") == platform
+            and row_net == net_key
+        ):
             return None
     if len(existing) >= limit:
         return f"已达到允许导入设备上限（{limit} 台），请联系管理员调整上限或重置已记录设备"
@@ -3126,15 +3155,16 @@ class Handler(BaseHTTPRequestHandler):
             raw_path = getattr(self, "path", "") or ""
             query = urllib.parse.parse_qs(raw_path.split("?", 1)[1] if "?" in raw_path else "")
             ua = self.headers.get("User-Agent", "")
-            limit_error = check_subscription_device_limit(username, info, ua)
+            req_ip = client_ip(self)
+            limit_error = check_subscription_device_limit(username, info, ua, req_ip)
             if limit_error:
                 client_name, platform = parse_subscription_client(ua)
                 dev_desc = f"{client_name} / {platform}" if platform else client_name
                 notify_event(
                     "device_limit",
-                    f"sub_limit:{username}:{dev_desc}",
+                    f"sub_limit:{username}:{dev_desc}:{subscription_ip_key(req_ip)}",
                     "HY2 订阅导入被拒",
-                    f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc}）拉取订阅。",
+                    f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc} · {req_ip}）拉取订阅。",
                 )
                 self.send_json(403, {"ok": False, "error": limit_error})
                 return

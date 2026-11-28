@@ -913,20 +913,20 @@ class ClientIpAndSortTests(unittest.TestCase):
         reset_sub = self.namespace["reset_subscription_clients"]
 
         info = {"max_sub_devices": 2, "max_online_devices": 2}
-        # 第 1、2 台新设备放行
-        self.assertIsNone(check_sub("alice", info, "Shadowrocket/2400"))
-        record_sub("alice", "Shadowrocket/2400", "198.51.100.10")
-        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0"))
-        record_sub("alice", "clash-verge/v2.2.0", "198.51.100.11")
-        # 已导入设备再次刷新订阅（换 IP 也）放行
-        self.assertIsNone(check_sub("alice", info, "Shadowrocket/2401"))
-        # 第 3 台新设备被拒绝
-        blocked = check_sub("alice", info, "v2rayNG/1.9.10")
-        self.assertIsNotNone(blocked)
-        self.assertIn("2 台", blocked)
+        # 第 1、2 台新设备放行（即使两台都装 Clash Verge，只要在不同网段就分开计数）
+        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0", "113.200.174.49"))
+        record_sub("alice", "clash-verge/v2.2.0", "113.200.174.49")
+        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0", "36.113.181.237"))
+        record_sub("alice", "clash-verge/v2.2.0", "36.113.181.237")
+        # 同一网段内（如 CGNAT 末段漂移）的同款客户端更新订阅放行
+        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.1", "113.200.174.112"))
+        # 第 3 台新网段的同款 Clash Verge 也会被拒绝
+        blocked_same_app = check_sub("alice", info, "clash-verge/v2.2.0", "223.160.174.58")
+        self.assertIsNotNone(blocked_same_app)
+        self.assertIn("2 台", blocked_same_app)
         # 重置后允许重新导入
         reset_sub("alice")
-        self.assertIsNone(check_sub("alice", info, "v2rayNG/1.9.10"))
+        self.assertIsNone(check_sub("alice", info, "clash-verge/v2.2.0", "223.160.174.58"))
 
         # 方案 B：同时在线设备超限时自动踢下线
         kicked: list[list[str]] = []
