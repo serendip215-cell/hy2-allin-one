@@ -305,12 +305,18 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .client-card.on{border-color:var(--accent)}
 .client-card.on .ip{color:var(--accent)}
 .client-card .meta{font-size:12.5px;color:var(--faint);margin-top:auto;padding-top:6px}
-.sub-clients{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:6px;line-height:1.5;min-width:0}
+.sub-clients{display:flex;flex-direction:column;gap:6px;margin-top:6px;line-height:1.5;min-width:0}
+.sub-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .sub-clients .sub-title{font-size:13px;color:var(--text);flex:none}
+.sub-clients .sub-title.ok{color:var(--ok);font-weight:600}
+.sub-clients .sub-title.fail{color:var(--muted);font-weight:600}
 .sub-clients .sub-empty{font-size:13px;color:var(--muted)}
 .sub-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;line-height:1.5;color:var(--text);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 .sub-pill.browser{border-style:dashed;color:var(--muted)}
+.sub-pill.blocked{border-style:dashed;border-color:var(--bad);color:var(--bad)}
+.sub-pill.blocked .plat{color:var(--bad)}
 .sub-pill .plat{color:var(--accent);font-weight:600}
+.sub-pill .reason{font-size:11.5px;opacity:.9}
 .sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:11.5px}
 .sub-toggle{display:inline-flex;align-items:center;padding:2px 9px;border-radius:99px;border:1px dashed var(--line);background:transparent;color:var(--accent);font-size:12px;line-height:1.5;cursor:pointer;flex-shrink:0}
 .sub-toggle:hover{background:var(--surface-2);border-color:var(--accent)}
@@ -1284,7 +1290,8 @@ async function openTraffic(username){
   if($("trafficLastSession"))$("trafficLastSession").textContent="--";
   if($("trafficSessionCount"))$("trafficSessionCount").textContent="--";
   $("trafficEgressLine").textContent="出口 IP：--";
-  subClientsExpanded=false;
+  subOkExpanded=false;
+  subFailExpanded=false;
   if($("trafficSubClients"))clearNode($("trafficSubClients"));
   $("trafficClient").textContent="客户端：--";
   if($("trafficClients"))clearNode($("trafficClients"));
@@ -1655,41 +1662,75 @@ function renderWeekSplit(series,hasSeries){
     else hint.textContent="近 7 日工作日和周末差不多。";
   }
 }
-let subClientsExpanded=false;
+let subOkExpanded=false;
+let subFailExpanded=false;
 const SUB_CLIENTS_PREVIEW=3;
+function _subItemStatus(item){
+  const st=String(item&&item.status||"").toLowerCase();
+  if(st==="ok"||st==="blocked"||st==="browser")return st;
+  return item&&item.browser?"browser":"ok";
+}
+function _subStatusTip(st,reason){
+  if(st==="blocked")return "导入失败（"+(reason||"已被拦截")+"，不占名额）";
+  if(st==="browser")return reason&&reason!=="未下发配置"?"浏览器访问（"+reason+"，不占名额）":"浏览器访问（未下发配置，不占名额）";
+  return "导入成功（已下发配置，计入名额）";
+}
+function _appendSubGroup(root,label,titleClass,items,expanded,onToggle){
+  const row=el("div",{className:"sub-row"});
+  row.append(el("span",{className:"sub-title "+titleClass,text:label}));
+  if(!items.length){
+    row.append(el("span",{className:"sub-empty",text:"暂无"}));
+    root.append(row);
+    return;
+  }
+  const hasMore=items.length>SUB_CLIENTS_PREVIEW;
+  const shown=hasMore&&!expanded?items.slice(0,SUB_CLIENTS_PREVIEW):items;
+  shown.forEach(item=>{
+    const st=_subItemStatus(item);
+    const reason=String(item.reason||"").trim();
+    const tip=[_subStatusTip(st,reason),item.ua,item.ip,item.location].filter(Boolean).join(" · ");
+    const parts=[el("span",{text:item.client||"未知客户端"})];
+    if(item.platform)parts.push(el("span",{className:"plat",text:"· "+item.platform}));
+    if(st!=="ok")parts.push(el("span",{className:"reason",text:"· "+(reason||(st==="browser"?"未下发配置":"被拦截"))}));
+    if(item.last_seen)parts.push(el("span",{className:"ago",text:"· "+relTime(item.last_seen)}));
+    const pillClass=st==="blocked"?"sub-pill blocked":(st==="browser"?"sub-pill browser":"sub-pill ok");
+    row.append(el("span",{className:pillClass,title:tip},...parts));
+  });
+  if(hasMore){
+    const btn=el("button",{
+      type:"button",
+      className:"sub-toggle",
+      text:expanded?"收起":"查看全部 ("+items.length+")"
+    });
+    btn.addEventListener("click",onToggle);
+    row.append(btn);
+  }
+  root.append(row);
+}
 function renderSubClients(list){
   const root=$("trafficSubClients");
   if(!root)return;
   clearNode(root);
   if(!list||!list.length){
     root.append(
-      el("span",{className:"sub-title",text:"订阅设备："}),
-      el("span",{className:"sub-empty",text:"更新一次订阅后自动识别"})
+      el("div",{className:"sub-row"},
+        el("span",{className:"sub-title",text:"订阅设备："}),
+        el("span",{className:"sub-empty",text:"更新一次订阅后自动识别"})
+      )
     );
     return;
   }
-  root.append(el("span",{className:"sub-title",text:"订阅设备："}));
-  const hasMore=list.length>SUB_CLIENTS_PREVIEW;
-  const shown=hasMore&&!subClientsExpanded?list.slice(0,SUB_CLIENTS_PREVIEW):list;
-  shown.forEach(item=>{
-    const isBrowser=Boolean(item.browser);
-    const tip=[isBrowser?"浏览器访问（未下发配置，不占名额）":"",item.ua,item.ip,item.location].filter(Boolean).join(" · ");
-    const parts=[el("span",{text:item.client||"未知客户端"})];
-    if(item.platform)parts.push(el("span",{className:"plat",text:"· "+item.platform}));
-    if(item.last_seen)parts.push(el("span",{className:"ago",text:"· "+relTime(item.last_seen)}));
-    root.append(el("span",{className:"sub-pill"+(isBrowser?" browser":""),title:tip},...parts));
+  const okList=list.filter(item=>_subItemStatus(item)==="ok");
+  const failList=list.filter(item=>_subItemStatus(item)!=="ok");
+  _appendSubGroup(root,"导入成功：","ok",okList,subOkExpanded,()=>{
+    subOkExpanded=!subOkExpanded;
+    renderSubClients(list);
   });
-  if(hasMore){
-    const btn=el("button",{
-      type:"button",
-      className:"sub-toggle",
-      text:subClientsExpanded?"收起":"查看全部 ("+list.length+")"
-    });
-    btn.addEventListener("click",()=>{
-      subClientsExpanded=!subClientsExpanded;
+  if(failList.length){
+    _appendSubGroup(root,"导入失败 / 未下发：","fail",failList,subFailExpanded,()=>{
+      subFailExpanded=!subFailExpanded;
       renderSubClients(list);
     });
-    root.append(btn);
   }
 }
 function renderClientCards(list,live){

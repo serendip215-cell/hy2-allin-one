@@ -1379,7 +1379,76 @@ class ClientIpAndSortTests(unittest.TestCase):
         )
         index_html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         self.assertIn(".sub-pill.browser", index_html)
+        self.assertIn(".sub-pill.blocked", index_html)
+        self.assertIn("导入成功：", index_html)
+        self.assertIn("导入失败 / 未下发：", index_html)
         self.assertIn("浏览器访问（未下发配置，不占名额）", index_html)
+
+        # 超限被拒与禁用被拒记录为 blocked（不占名额，仅 include_all=True 展示），且重新成功后替掉旧失败记录
+        sub_file.unlink(missing_ok=True)
+        self.namespace["load_env"] = lambda: {
+            "PUBLIC_IP": "203.0.113.9",
+            "HY2_PORT": "443",
+            "DOMAIN": "example.com",
+            "COUNTRY_CODE": "US",
+            "OBFS_ENABLED": "false",
+        }
+        self.namespace["hy2_is_off"] = lambda: True
+        limit_users = {
+            "alice": {
+                "password": "secret-password-123",
+                "token": "tok-browser-test",
+                "disabled": False,
+                "max_sub_devices": 1,
+            }
+        }
+        self.namespace["load_users"] = lambda: limit_users
+        ok_stub = StubHandler()
+        ok_stub.headers = {"User-Agent": "clash-verge/v2.2.0"}
+        ok_stub.client_address = ("198.51.100.21", 50001)
+        self.namespace["Handler"].send_subscription(ok_stub, "tok-browser-test")
+        self.assertEqual(ok_stub.status, 200)
+
+        blocked_stub = StubHandler()
+        blocked_stub.headers = {"User-Agent": "Shadowrocket/2400"}
+        blocked_stub.client_address = ("198.51.100.22", 50002)
+        try:
+            self.namespace["notify_event"] = lambda *a, **kw: notify_calls.append(a) or True
+            self.namespace["Handler"].send_subscription(blocked_stub, "tok-browser-test")
+        finally:
+            self.namespace["notify_event"] = orig_notify
+        self.assertEqual(blocked_stub.status, 403)
+
+        # 占名额列表仍只有 1 台成功设备
+        quota_list = self.namespace["subscription_clients_for_user"]("alice")
+        self.assertEqual([(r["client"], r["status"]) for r in quota_list], [("Clash Verge", "ok")])
+
+        # 禁用账号尝试拉取也记录为 blocked
+        limit_users["alice"]["disabled"] = True
+        disabled_stub = StubHandler()
+        disabled_stub.headers = {"User-Agent": "v2rayNG/1.9.10"}
+        disabled_stub.client_address = ("198.51.100.23", 50003)
+        self.namespace["Handler"].send_subscription(disabled_stub, "tok-browser-test")
+        self.assertEqual(disabled_stub.status, 403)
+
+        all_items = self.namespace["subscription_clients_for_user"]("alice", include_all=True)
+        by_client = {r["client"]: (r["status"], r["reason"]) for r in all_items}
+        self.assertEqual(by_client["Clash Verge"], ("ok", ""))
+        self.assertEqual(by_client["Shadowrocket"], ("blocked", "超限被拒"))
+        self.assertEqual(by_client["v2rayNG"], ("blocked", "账号已禁用"))
+
+        # 恢复并放宽上限后，Shadowrocket 再次拉取成功，旧的 blocked 自动被 ok 覆盖
+        limit_users["alice"]["disabled"] = False
+        limit_users["alice"]["max_sub_devices"] = 2
+        retry_stub = StubHandler()
+        retry_stub.headers = {"User-Agent": "Shadowrocket/2400"}
+        retry_stub.client_address = ("198.51.100.22", 50004)
+        self.namespace["Handler"].send_subscription(retry_stub, "tok-browser-test")
+        self.assertEqual(retry_stub.status, 200)
+        all_after = self.namespace["subscription_clients_for_user"]("alice", include_all=True)
+        sr_rows = [r for r in all_after if r["client"] == "Shadowrocket"]
+        self.assertEqual(len(sr_rows), 1)
+        self.assertEqual(sr_rows[0]["status"], "ok")
 
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()

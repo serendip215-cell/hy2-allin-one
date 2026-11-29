@@ -2028,14 +2028,28 @@ def _platform_from_hwid(dev_os: str, dev_model: str, fallback: str) -> str:
     return fallback
 
 
+def _sub_entry_status(row: dict[str, Any]) -> str:
+    """归一化订阅访问记录状态：ok（下发成功，占名额）/ blocked（被拒，不占）/ browser（未下发，不占）。"""
+    status = str(row.get("status") or "").strip().lower()
+    if status in ("ok", "blocked", "browser"):
+        return status
+    client_name = str(row.get("client") or "").strip()
+    ua = str(row.get("ua") or "").strip()
+    if row.get("browser") or _is_legacy_browser_sub_entry(client_name, ua):
+        return "browser"
+    return "ok"
+
+
 def record_subscription_client(
     username: str,
     user_agent: str,
     ip: str,
     headers: Any = None,
     is_browser: bool = False,
+    status: str = "",
+    reason: str = "",
 ) -> None:
-    """记录用户最近拉取订阅的客户端与平台（优先按 X-HWID 绑定硬件设备；浏览器访问单独保留，不挤占代理客户端名额）。"""
+    """记录用户拉取/访问订阅的客户端记录（ok 计入导入名额，blocked/browser 单独保留不挤占名额）。"""
     username = str(username or "").strip()
     if not username:
         return
@@ -2046,7 +2060,16 @@ def record_subscription_client(
     ip_clean = str(ip or "").strip()
     net_key = subscription_ip_key(ip_clean)
     now = iso_now()
-    entry_is_browser = bool(is_browser or _is_legacy_browser_sub_entry(client_name, user_agent))
+    clean_status = str(status or "").strip().lower()
+    if clean_status in ("ok", "blocked", "browser"):
+        entry_status = clean_status
+    elif is_browser or _is_legacy_browser_sub_entry(client_name, user_agent):
+        entry_status = "browser"
+    else:
+        entry_status = "ok"
+    entry_reason = str(reason or "").strip()[:40]
+    if entry_status == "browser" and not entry_reason:
+        entry_reason = "未下发配置"
     entry = {
         "client": client_name,
         "platform": platform,
@@ -2055,7 +2078,9 @@ def record_subscription_client(
         "net": net_key,
         "hwid": hwid,
         "last_seen": now,
-        "browser": entry_is_browser,
+        "status": entry_status,
+        "reason": entry_reason,
+        "browser": entry_status == "browser",
     }
     with _SUB_CLIENTS_LOCK:
         store = read_json(SUB_CLIENTS_FILE, {})
@@ -2065,14 +2090,10 @@ def record_subscription_client(
         if not isinstance(rows, list):
             rows = []
 
-        def _row_is_browser(row: dict[str, Any]) -> bool:
-            return bool(row.get("browser")) or _is_legacy_browser_sub_entry(
-                str(row.get("client") or "").strip(),
-                str(row.get("ua") or "").strip(),
-            )
-
         def _same_device(row: dict[str, Any]) -> bool:
-            if _row_is_browser(row) != entry_is_browser:
+            row_status = _sub_entry_status(row)
+            # 之前被拒的同一台设备后续成功导入时，顺便替掉旧的失败记录
+            if row_status != entry_status and not (entry_status == "ok" and row_status == "blocked"):
                 return False
             row_hwid = str(row.get("hwid") or "").strip()
             if hwid:
@@ -2092,9 +2113,9 @@ def record_subscription_client(
             if isinstance(row, dict) and not _same_device(row)
         ]
         updated.insert(0, entry)
-        proxy_rows = [row for row in updated if not _row_is_browser(row)][:SUB_CLIENT_MAX]
-        browser_rows = [row for row in updated if _row_is_browser(row)][:SUB_CLIENT_MAX]
-        merged = proxy_rows + browser_rows
+        ok_rows = [row for row in updated if _sub_entry_status(row) == "ok"][:SUB_CLIENT_MAX]
+        other_rows = [row for row in updated if _sub_entry_status(row) != "ok"][:SUB_CLIENT_MAX]
+        merged = ok_rows + other_rows
         merged.sort(key=lambda row: str(row.get("last_seen") or ""), reverse=True)
         store[username] = merged
         atomic_json(SUB_CLIENTS_FILE, store)
@@ -2117,7 +2138,7 @@ def _is_legacy_browser_sub_entry(client_name: str, ua: str) -> bool:
 
 
 def subscription_clients_for_user(
-    username: str, *, include_browser: bool = False
+    username: str, *, include_browser: bool = False, include_all: bool = False
 ) -> list[dict[str, Any]]:
     store = read_json(SUB_CLIENTS_FILE, {})
     if not isinstance(store, dict):
@@ -2125,15 +2146,19 @@ def subscription_clients_for_user(
     rows = store.get(username)
     if not isinstance(rows, list):
         return []
-    max_items = SUB_CLIENT_MAX * 2 if include_browser else SUB_CLIENT_MAX
+    show_all = bool(include_all)
+    show_browser = show_all or bool(include_browser)
+    max_items = SUB_CLIENT_MAX * 2 if (show_all or show_browser) else SUB_CLIENT_MAX
     result: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         client_name = str(row.get("client") or "").strip()
         ua = str(row.get("ua") or "").strip()
-        is_browser = bool(row.get("browser")) or _is_legacy_browser_sub_entry(client_name, ua)
-        if is_browser and not include_browser:
+        entry_status = _sub_entry_status(row)
+        if entry_status == "blocked" and not show_all:
+            continue
+        if entry_status == "browser" and not show_browser:
             continue
         platform = str(row.get("platform") or "").strip()
         if not platform and ua:
@@ -2151,7 +2176,9 @@ def subscription_clients_for_user(
                 "net": str(row.get("net") or "").strip(),
                 "hwid": str(row.get("hwid") or "").strip(),
                 "last_seen": str(row.get("last_seen") or "").strip(),
-                "browser": is_browser,
+                "status": entry_status,
+                "reason": str(row.get("reason") or "").strip(),
+                "browser": entry_status == "browser",
             }
         )
         if len(result) >= max_items:
@@ -2939,7 +2966,7 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
                 "total": delta_total,
             }
     visible_clients = client_ips[:CLIENT_IP_MAX]
-    sub_clients = subscription_clients_for_user(username, include_browser=True)
+    sub_clients = subscription_clients_for_user(username, include_all=True)
     ip_locations = lookup_ip_locations(
         [
             egress,
@@ -3544,6 +3571,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         if user_is_disabled(info):
+            try:
+                record_subscription_client(
+                    username,
+                    self.headers.get("User-Agent", ""),
+                    client_ip(self),
+                    headers=self.headers,
+                    status="blocked",
+                    reason="账号已禁用",
+                )
+            except Exception:
+                pass
             self.send_json(403, {"ok": False, "error": "账号已被禁用"})
             return
         if is_browser_subscription_request(self.headers):
@@ -3554,6 +3592,8 @@ class Handler(BaseHTTPRequestHandler):
                     client_ip(self),
                     headers=self.headers,
                     is_browser=True,
+                    status="browser",
+                    reason="未下发配置",
                 )
             except Exception:
                 pass
@@ -3582,6 +3622,17 @@ class Handler(BaseHTTPRequestHandler):
                 username, info, ua, req_ip, headers=self.headers
             )
             if limit_error:
+                try:
+                    record_subscription_client(
+                        username,
+                        ua,
+                        req_ip,
+                        headers=self.headers,
+                        status="blocked",
+                        reason="超限被拒",
+                    )
+                except Exception:
+                    pass
                 client_name, platform = parse_subscription_client(ua)
                 hwid_info = extract_subscription_hwid(self.headers)
                 platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
@@ -3615,7 +3666,7 @@ class Handler(BaseHTTPRequestHandler):
                 fmt, env, username, str(info["password"]), info, user_agent=ua, sbver=sbver
             )
             try:
-                record_subscription_client(username, ua, req_ip, headers=self.headers)
+                record_subscription_client(username, ua, req_ip, headers=self.headers, status="ok")
             except Exception:
                 pass
             # Clash traffic bar must match panel "整机套餐" (NIC counters), not per-user HY2.
