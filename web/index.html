@@ -2370,8 +2370,9 @@ function renderUsers(users){
     const note=String(user.note||"").trim();
     const statusClass=user.disabled?"ban":(user.online?"on":"off");
     const statusText=user.disabled?"已禁用":(user.online?"在线 "+user.online:"离线");
+    const statusTitle=(!user.disabled&&user.online)?(user.online+" 个在线 IP"+(user.online_connections?(" · "+user.online_connections+" 条连接"):"")):"";
     const statusKids=[
-      el("span",{className:"status-dot "+statusClass,text:statusText}),
+      el("span",{className:"status-dot "+statusClass,text:statusText,title:statusTitle}),
       el("span",{className:"status-active",text:"最后 "+formatActive(user.last_active)})
     ];
     if(user.client_ip){

@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -249,6 +250,117 @@ def session_stats_from_logs(
         "last_seconds": durations[-1] if durations else 0,
         "by_ip": last_by_ip,
     }
+
+
+def update_active_sessions(
+    sessions: dict[str, dict[str, tuple[str, float]]],
+    log_lines: list[str],
+    users: Optional[dict[str, Any]] = None,
+    *,
+    fallback_ts: Optional[float] = None,
+) -> None:
+    """增量解析 Hysteria 连接日志，维护各用户当前活跃的客户端会话 addr -> (ip, ts)。"""
+    if not isinstance(sessions, dict) or not log_lines:
+        return
+    base_ts = float(time.time() if fallback_ts is None else fallback_ts)
+    closed_in_batch: set[tuple[str, str]] = set()
+    for idx, line in enumerate(log_lines):
+        text = str(line or "").strip()
+        if not text:
+            continue
+        lowered = text.lower()
+        parsed = parse_hysteria_connect_line(text)
+        if not parsed:
+            continue
+        raw_user, addr = parsed
+        user = canonical_username(raw_user, users)
+        if isinstance(users, dict) and user not in users:
+            continue
+        host, _port = split_host_port(addr)
+        if not host:
+            continue
+        stamp = parse_history_time(stamp_from_log_line(text, ""))
+        line_ts = stamp.timestamp() if stamp is not None else base_ts + idx * 1e-6
+        if "client disconnected" in lowered:
+            user_sessions = sessions.get(user)
+            if isinstance(user_sessions, dict):
+                if addr in user_sessions:
+                    user_sessions.pop(addr, None)
+                elif addr == host and host in user_sessions:
+                    user_sessions.pop(host, None)
+                if not user_sessions:
+                    sessions.pop(user, None)
+            closed_in_batch.add((user, addr))
+        elif "client connected" in lowered:
+            closed_in_batch.discard((user, addr))
+            sessions.setdefault(user, {})[addr] = (host, line_ts)
+        elif "tcp error" in lowered:
+            if (user, addr) not in closed_in_batch:
+                sessions.setdefault(user, {})[addr] = (host, line_ts)
+
+
+def resolve_online_devices(
+    users: dict[str, Any],
+    raw_online: dict[str, Any],
+    sessions: dict[str, dict[str, tuple[str, float]]],
+    streams: Optional[list[Any]] = None,
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """结合 /online 连接数与活跃会话日志，按去重公网 IP 统计真实在线设备数。"""
+    if not isinstance(users, dict):
+        return {}, {}, {}
+    stream_ips_by_user: dict[str, set[str]] = {}
+    if isinstance(streams, list):
+        for stream in streams:
+            if not isinstance(stream, dict):
+                continue
+            raw_user = str(stream.get("auth") or stream.get("id") or stream.get("user") or "").strip()
+            if not raw_user:
+                continue
+            user = canonical_username(raw_user, users)
+            if user not in users:
+                continue
+            host, _port = split_host_port(stream_client_addr(stream))
+            if host:
+                stream_ips_by_user.setdefault(user, set()).add(host)
+
+    if isinstance(sessions, dict):
+        for stale in [key for key in sessions if key not in users]:
+            sessions.pop(stale, None)
+
+    online_devices: dict[str, int] = {}
+    online_conns: dict[str, int] = {}
+    online_ips: dict[str, list[str]] = {}
+    for username in users:
+        raw_val = mapping_get_ci(raw_online, username, users) if isinstance(raw_online, dict) else 0
+        try:
+            raw_conns = max(0, int(raw_val or 0))
+        except (TypeError, ValueError):
+            raw_conns = 0
+        online_conns[username] = raw_conns
+        if raw_conns <= 0:
+            if isinstance(sessions, dict):
+                sessions.pop(username, None)
+            online_devices[username] = 0
+            online_ips[username] = []
+            continue
+        user_sessions = sessions.get(username) if isinstance(sessions, dict) else None
+        if isinstance(user_sessions, dict) and len(user_sessions) > raw_conns:
+            ranked = sorted(
+                user_sessions.items(),
+                key=lambda kv: (kv[1][1], kv[0]),
+                reverse=True,
+            )[:raw_conns]
+            user_sessions.clear()
+            user_sessions.update(ranked)
+        session_ips = {
+            ip
+            for ip, _ts in (user_sessions.values() if isinstance(user_sessions, dict) else ())
+            if ip
+        }
+        unique_ips = sorted(session_ips | stream_ips_by_user.get(username, set()))
+        online_devices[username] = min(len(unique_ips), raw_conns) if unique_ips else 1
+        online_ips[username] = unique_ips
+    return online_devices, online_conns, online_ips
 
 
 def record_client_ip(

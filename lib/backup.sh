@@ -285,7 +285,10 @@ for line in lines:
         output.append(line)
         found_keep = True
     elif line.startswith("QUIC_MAX_IDLE_TIMEOUT="):
-        output.append(line)
+        if line.strip() == "QUIC_MAX_IDLE_TIMEOUT=120s":
+            output.append("QUIC_MAX_IDLE_TIMEOUT=30s")
+        else:
+            output.append(line)
         found_idle = True
     else:
         output.append(line)
@@ -302,7 +305,7 @@ if not found_obfs:
 if not found_keep:
     output.append("QUIC_KEEP_ALIVE_PERIOD=5s")
 if not found_idle:
-    output.append("QUIC_MAX_IDLE_TIMEOUT=120s")
+    output.append("QUIC_MAX_IDLE_TIMEOUT=30s")
 temporary = path.with_suffix(path.suffix + ".tmp")
 temporary.write_text("\n".join(output) + "\n", encoding="utf-8")
 os.replace(temporary, path)

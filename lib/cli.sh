@@ -34,7 +34,7 @@ echo "VLESS TCP：${XRAY_PORT:-${HY2_PORT:-443}}"
   else
     echo "混淆：off"
   fi
-  echo "QUIC 保活：${QUIC_KEEP_ALIVE_PERIOD:-5s} / idle ${QUIC_MAX_IDLE_TIMEOUT:-120s}"
+  echo "QUIC 保活：${QUIC_KEEP_ALIVE_PERIOD:-5s} / idle ${QUIC_MAX_IDLE_TIMEOUT:-30s}"
   if [ -f "${HY2_OFF_FILE:-/etc/hy2-aio/hy2.off}" ]; then
     echo "Hysteria：已关闭（开启：hy2 on）"
   fi

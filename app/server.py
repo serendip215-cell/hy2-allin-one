@@ -416,15 +416,29 @@ def kick_user_safely(username: str) -> int:
 def kick_users(usernames: list[str], secret: str) -> int:
     """把用户踢下线，返回实际提交的人数。
 
-    注意 Hysteria 官方文档的提醒：客户端自带重连逻辑，踢掉之后会立刻重连。
-    所以「踢人」必须和「验证后端已屏蔽该用户」一起做 —— 我们的验证后端就是
-    users.json 的 disabled 字段。调用方必须先落盘再踢，顺序不能反。
+    注意两点：
+    1. Hysteria 2 读取 userpass 时会把用户名转成小写，而 POST /kick 区分大小写；
+       发送踢人列表时自动附带小写形式（如 Liu -> ["Liu", "liu"]），避免大写用户名踢不中。
+    2. 客户端自带重连逻辑，踢掉之后会立刻重连；若需彻底禁用须先落盘 disabled 再踢。
     """
-    names = [str(name).strip() for name in usernames if str(name).strip()]
-    if not names:
+    raw_names: list[str] = []
+    payload_names: list[str] = []
+    seen_raw: set[str] = set()
+    seen_payload: set[str] = set()
+    for item in usernames:
+        name = str(item or "").strip()
+        if not name or name in seen_raw:
+            continue
+        seen_raw.add(name)
+        raw_names.append(name)
+        for cand in (name, name.lower()):
+            if cand and cand not in seen_payload:
+                seen_payload.add(cand)
+                payload_names.append(cand)
+    if not raw_names:
         return 0
-    hysteria_api("/kick", secret, method="POST", body=names, attempts=3, delay=0.2)
-    return len(names)
+    hysteria_api("/kick", secret, method="POST", body=payload_names, attempts=3, delay=0.2)
+    return len(raw_names)
 
 
 def service_status(name: str) -> str:
@@ -805,6 +819,13 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
         state_users = state.setdefault("users", {})
         output_users: list[dict[str, Any]] = []
         timestamp = iso_now()
+        online_devices, online_conns, online_ips = (
+            resolve_live_online_state(
+                users, online, streams=stream_dump, instance=instance
+            )
+            if hy2_enabled
+            else ({}, {}, {})
+        )
         remember_user_streams(state, stream_dump, timestamp)
         log_lines = cached_connect_log_lines(max_age=0.0)
         remember_client_ips(state, stream_dump, log_lines, timestamp)
@@ -827,17 +848,15 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                 tx, rx = accumulate_user_traffic(user_state, raw)
             else:
                 tx = rx = 0
-            devices_raw = mapping_get_ci(online, username, users)
-            try:
-                devices = int(devices_raw or 0)
-            except (TypeError, ValueError):
-                devices = 0
-            if tx or rx or devices:
+            devices = int(online_devices.get(username, 0) or 0)
+            conns = int(online_conns.get(username, 0) or 0)
+            if tx or rx or devices or conns:
                 user_state["last_active"] = timestamp
 
             client_mode = mode_for_user(username, modes)
             recent_ips = client_ips_for_user(state, username)
-            latest_ip = recent_ips[0]["ip"] if recent_ips else ""
+            active_ips = online_ips.get(username) or []
+            latest_ip = recent_ips[0]["ip"] if recent_ips else (active_ips[0] if active_ips else "")
             month_total = user_state["month_tx"] + user_state["month_rx"]
             output_users.append(
                 {
@@ -845,6 +864,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
                     "note": str(info.get("note", "")),
                     "disabled": user_is_disabled(info),
                     "online": devices,
+                    "online_connections": conns,
                     "upload": user_state["month_tx"],
                     "download": user_state["month_rx"],
                     "total": month_total,
@@ -866,7 +886,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
             schedule_user_quota_transitions(quota_exceeded, quota_restore, month_tag)
 
         if not hy2_is_off():
-            enforce_online_device_limits(users, online, env.get("API_SECRET", ""))
+            enforce_online_device_limits(users, online_devices, env.get("API_SECRET", ""))
 
         # 后台预热公网 IP 归属地缓存，避免点开「流量分析」时首次冷查询卡顿
         warmup_ips: list[str] = []
@@ -1384,6 +1404,7 @@ from activity import (
     remember_client_ips as _remember_client_ips,
     remember_log_destinations as _remember_log_destinations,
     remember_user_streams as _remember_user_streams,
+    resolve_online_devices,
     root_host,
     series_from_history,
     session_stats_from_logs as _session_stats_from_logs,
@@ -1392,6 +1413,7 @@ from activity import (
     stamp_from_log_line,
     stream_client_addr,
     stream_target,
+    update_active_sessions,
 )
 
 
@@ -2425,7 +2447,7 @@ def enforce_online_device_limits(
                 "device_limit",
                 f"online_limit:{name}",
                 "HY2 在线设备超限",
-                f"用户 {name} 持续超过同时在线上限（当前 {devices} / 上限 {limit}），已自动踢下线。",
+                f"用户 {name} 持续超过同时在线上限（当前 {devices} 个在线 IP / 上限 {limit}），已自动踢下线。",
             )
     except Exception as error:
         print(f"[hy2-aio] online limit kick failed: {error}", flush=True)
@@ -2629,6 +2651,80 @@ def notify_event(
     return True
 
 
+_ACTIVE_SESSIONS_LOCK = threading.Lock()
+_ACTIVE_SESSIONS: dict[str, dict[str, tuple[str, float]]] = {}
+_ACTIVE_SESSIONS_INSTANCE: str = ""
+_ACTIVE_SESSIONS_CURSOR: str = ""
+
+
+def hysteria_session_log_delta(pid: str = "", cursor: str = "") -> tuple[list[str], str]:
+    """按进程 PID 与 journald 游标增量拉取 Hysteria 连接日志。"""
+    base_cmd = ["journalctl", "-u", "hysteria-server.service"]
+    if str(pid).isdigit():
+        base_cmd.append(f"_PID={pid}")
+
+    def _run_journal(cur: str) -> subprocess.CompletedProcess[str]:
+        cmd = list(base_cmd)
+        if cur:
+            cmd.append(f"--after-cursor={cur}")
+        else:
+            cmd.extend(["--since", "24 hours ago", "-n", "5000"])
+        cmd.extend(["-o", "cat", "--show-cursor", "--no-pager"])
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
+
+    try:
+        result = _run_journal(cursor)
+        if result.returncode != 0 and cursor:
+            result = _run_journal("")
+        if result.returncode != 0:
+            return [], cursor
+    except Exception:
+        return [], cursor
+
+    new_cursor = cursor
+    lines: list[str] = []
+    for raw_line in (result.stdout or "").splitlines():
+        if raw_line.startswith("-- cursor: "):
+            cand = raw_line[len("-- cursor: ") :].strip()
+            if cand:
+                new_cursor = cand
+            continue
+        if raw_line.strip() == "-- No entries --":
+            continue
+        lines.append(raw_line)
+    return lines, new_cursor
+
+
+def resolve_live_online_state(
+    users: dict[str, Any],
+    raw_online: dict[str, Any],
+    *,
+    streams: Optional[list[Any]] = None,
+    instance: Optional[str] = None,
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """结合 /online 与增量连接日志，返回各用户的在线 IP 数、原始连接数及活跃 IP 列表。"""
+    global _ACTIVE_SESSIONS_INSTANCE, _ACTIVE_SESSIONS_CURSOR
+    inst = hysteria_instance_marker() if instance is None else str(instance or "")
+    has_any_online = isinstance(raw_online, dict) and any(
+        isinstance(val, (int, float)) and int(val) > 0 for val in raw_online.values()
+    )
+    with _ACTIVE_SESSIONS_LOCK:
+        if inst and _ACTIVE_SESSIONS_INSTANCE and inst != _ACTIVE_SESSIONS_INSTANCE:
+            _ACTIVE_SESSIONS.clear()
+            _ACTIVE_SESSIONS_CURSOR = ""
+        if inst:
+            _ACTIVE_SESSIONS_INSTANCE = inst
+        if has_any_online:
+            pid = inst.split("@", 1)[0] if inst else ""
+            lines, new_cursor = hysteria_session_log_delta(pid, _ACTIVE_SESSIONS_CURSOR)
+            _ACTIVE_SESSIONS_CURSOR = new_cursor
+            if lines:
+                update_active_sessions(_ACTIVE_SESSIONS, lines, users)
+        else:
+            _ACTIVE_SESSIONS.clear()
+        return resolve_online_devices(users, raw_online, _ACTIVE_SESSIONS, streams=streams)
+
+
 def _quick_enforce_online_limits() -> None:
     """周期采集间隙的轻量巡检：仅在存在配置了在线上限的用户时才请求本地 /online。"""
     if hy2_is_off():
@@ -2645,7 +2741,8 @@ def _quick_enforce_online_limits() -> None:
             return
         online = hysteria_api("/online", secret, attempts=1, delay=0.1)
         if isinstance(online, dict):
-            enforce_online_device_limits(users, online, secret)
+            online_devices, _, _ = resolve_live_online_state(users, online)
+            enforce_online_device_limits(users, online_devices, secret)
     except Exception:
         return
 
@@ -2962,6 +3059,7 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
                 "note": str(info.get("note", "") or ""),
                 "disabled": user_is_disabled(info),
                 "online": int(prev.get("online") or 0) if kept else 0,
+                "online_connections": int(prev.get("online_connections") or 0) if kept else 0,
                 "upload": upload,
                 "download": download,
                 "total": upload + download,

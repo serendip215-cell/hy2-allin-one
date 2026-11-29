@@ -998,7 +998,7 @@ class ClientIpAndSortTests(unittest.TestCase):
             self.assertEqual(over, ["alice"])
             self.assertEqual(kicked, [["alice"]])
             self.assertEqual(len(notify_calls), 1)
-            self.assertIn("当前 3 / 上限 2", notify_calls[0][3])
+            self.assertIn("当前 3 个在线 IP / 上限 2", notify_calls[0][3])
             # 踢完后重置状态，单次后续检测不会立刻重踢
             self.assertEqual(
                 self.namespace["enforce_online_device_limits"](users, online, "secret", now=205.0),
@@ -1024,6 +1024,81 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn('id="limitModal"', panel)
         self.assertIn("api/user/limits", panel)
         self.assertIn("设备限制", panel)
+        self.assertIn("online_connections", panel)
+        self.assertIn("个在线 IP", panel)
+
+    def test_kick_users_case_folding_and_unique_online_ip_counting(self):
+        # Hysteria 2 userpass 会把用户名转小写，POST /kick 须同时提交原名与小写名
+        calls: list[tuple[str, Any]] = []
+        orig_api = self.namespace["hysteria_api"]
+        try:
+            self.namespace["hysteria_api"] = lambda path, secret, **kw: (
+                calls.append((path, kw.get("body"))) or {}
+            )
+            count = self.namespace["kick_users"](["Liu", "alice"], "secret")
+        finally:
+            self.namespace["hysteria_api"] = orig_api
+
+        self.assertEqual(count, 2)
+        self.assertEqual(calls, [("/kick", ["Liu", "liu", "alice"])])
+
+        # 同一公网 IP 的多条 QUIC 连接（如长连接残留/端口跳跃）按 1 个在线 IP 统计
+        users = {
+            "Liu": {"max_online_devices": 2, "disabled": False},
+            "alice": {"max_online_devices": 2, "disabled": False},
+        }
+        sessions: dict[str, dict[str, tuple[str, float]]] = {}
+        update_sessions = self.namespace["update_active_sessions"]
+        resolve_online = self.namespace["resolve_online_devices"]
+
+        batch_same_ip = [
+            '2026-11-29T08:30:00Z INFO client connected {"addr": "113.132.199.208:60001", "id": "liu", "tx": 0}',
+            '2026-11-29T08:35:00Z INFO client connected {"addr": "113.132.199.208:60002", "id": "liu", "tx": 0}',
+            '2026-11-29T08:40:00Z INFO client connected {"addr": "113.132.199.208:60003", "id": "liu", "tx": 0}',
+            '2026-11-29T08:45:00Z INFO client connected {"addr": "113.132.199.208:60004", "id": "liu", "tx": 0}',
+            '2026-11-29T08:50:00Z WARN TCP error {"addr": "113.132.199.208:60005", "id": "liu", "reqAddr": "chatgpt.com:443", "error": "EOF"}',
+            '2026-11-29T08:55:00Z WARN TCP error {"addr": "113.132.199.208:60006", "id": "liu", "reqAddr": "wss100-normal.doubao.com:443", "error": "reset"}',
+        ]
+        update_sessions(sessions, batch_same_ip, users)
+        devices, conns, ips = resolve_online(users, {"liu": 6}, sessions)
+        self.assertEqual(devices["Liu"], 1)
+        self.assertEqual(conns["Liu"], 6)
+        self.assertEqual(ips["Liu"], ["113.132.199.208"])
+
+        # 新增第 2、第 3 个公网 IP 时准确递增，断开其中一个 IP 后正确回落
+        update_sessions(
+            sessions,
+            ['2026-11-29T09:00:00Z INFO client connected {"addr": "111.21.214.73:45100", "id": "liu", "tx": 0}'],
+            users,
+        )
+        devices, conns, ips = resolve_online(users, {"liu": 7}, sessions)
+        self.assertEqual(devices["Liu"], 2)
+        self.assertEqual(conns["Liu"], 7)
+
+        update_sessions(
+            sessions,
+            ['2026-11-29T09:01:00Z INFO client connected {"addr": "36.113.181.237:51000", "id": "liu", "tx": 0}'],
+            users,
+        )
+        devices, conns, ips = resolve_online(users, {"liu": 8}, sessions)
+        self.assertEqual(devices["Liu"], 3)
+
+        update_sessions(
+            sessions,
+            ['2026-11-29T09:02:00Z INFO client disconnected {"addr": "111.21.214.73:45100", "id": "liu"}'],
+            users,
+        )
+        devices, conns, ips = resolve_online(users, {"liu": 7}, sessions)
+        self.assertEqual(devices["Liu"], 2)
+        self.assertEqual(ips["Liu"], ["113.132.199.208", "36.113.181.237"])
+
+        # /online 归零时清除会话并显示离线；有连接但暂无日志时回退至少 1
+        devices, conns, ips = resolve_online(users, {"alice": 2}, sessions)
+        self.assertEqual(devices["Liu"], 0)
+        self.assertEqual(conns["Liu"], 0)
+        self.assertNotIn("Liu", sessions)
+        self.assertEqual(devices["alice"], 1)
+        self.assertEqual(conns["alice"], 2)
 
     def test_cached_connect_log_lines_avoids_repeated_journalctl(self):
         calls = []

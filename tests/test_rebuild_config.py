@@ -140,6 +140,19 @@ class RebuildConfigTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("PORT_HOP_RANGE", result.stderr)
 
+    def test_defaults_quic_max_idle_timeout_to_30s(self):
+        filtered = [
+            line
+            for line in self.env_file.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("QUIC_MAX_IDLE_TIMEOUT=")
+        ]
+        self.env_file.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+        self.write_user()
+        result = self.run_rebuild()
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = self.out_file.read_text(encoding="utf-8")
+        self.assertIn('maxIdleTimeout: "30s"', text)
+
 
 if __name__ == "__main__":
     unittest.main()

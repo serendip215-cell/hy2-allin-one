@@ -75,7 +75,7 @@ lines = [
     f'listen: ":{listen_port}"',
     "",
     "quic:",
-    f'  maxIdleTimeout: {json.dumps(env.get("QUIC_MAX_IDLE_TIMEOUT", "120s"))}',
+    f'  maxIdleTimeout: {json.dumps(env.get("QUIC_MAX_IDLE_TIMEOUT", "30s"))}',
     f'  keepAlivePeriod: {json.dumps(env.get("QUIC_KEEP_ALIVE_PERIOD", "5s"))}',
     "",
     "tls:",
