@@ -2050,7 +2050,16 @@ def record_subscription_client(
                 and row_net == net_key
             )
 
-        updated = [row for row in rows if isinstance(row, dict) and not _same_device(row)]
+        updated = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and not _same_device(row)
+            and not _is_legacy_browser_sub_entry(
+                str(row.get("client") or "").strip(),
+                str(row.get("ua") or "").strip(),
+            )
+        ]
         updated.insert(0, entry)
         store[username] = updated[:SUB_CLIENT_MAX]
         atomic_json(SUB_CLIENTS_FILE, store)
@@ -2058,6 +2067,18 @@ def record_subscription_client(
             os.chmod(SUB_CLIENTS_FILE, 0o640)
         except OSError:
             pass
+
+
+def _is_legacy_browser_sub_entry(client_name: str, ua: str) -> bool:
+    """识别升级前已写入磁盘的浏览器/聊天预览记录，读取与落盘时自动过滤。"""
+    if client_name == "浏览器":
+        return True
+    ua_low = str(ua or "").lower()
+    if not ua_low:
+        return False
+    if any(token in ua_low for token in _PROXY_OR_CLI_UA_TOKENS):
+        return False
+    return "mozilla/" in ua_low or any(token in ua_low for token in _CHAT_PREVIEW_UA_TOKENS)
 
 
 def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
@@ -2068,11 +2089,13 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
     if not isinstance(rows, list):
         return []
     result: list[dict[str, str]] = []
-    for row in rows[:SUB_CLIENT_MAX]:
+    for row in rows:
         if not isinstance(row, dict):
             continue
         client_name = str(row.get("client") or "").strip()
         ua = str(row.get("ua") or "").strip()
+        if _is_legacy_browser_sub_entry(client_name, ua):
+            continue
         platform = str(row.get("platform") or "").strip()
         if not platform and ua:
             parsed_name, parsed_plat = parse_subscription_client(ua)
@@ -2091,6 +2114,8 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
                 "last_seen": str(row.get("last_seen") or "").strip(),
             }
         )
+        if len(result) >= SUB_CLIENT_MAX:
+            break
     return result
 
 

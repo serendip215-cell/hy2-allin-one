@@ -1199,6 +1199,48 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertEqual(self.namespace["subscription_clients_for_user"]("alice"), [])
         self.assertEqual(notify_calls, [])
 
+        # 历史遗留的「浏览器」/聊天预览记录在读取与限额校验时自动过滤，释放名额
+        sub_file.write_text(
+            json.dumps(
+                {
+                    "alice": [
+                        {
+                            "client": "浏览器",
+                            "platform": "",
+                            "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/130.0",
+                            "ip": "198.51.100.10",
+                            "net": "198.51.100.0/24",
+                            "last_seen": "2026-11-29T00:00:00",
+                        },
+                        {
+                            "client": "MicroMessenger",
+                            "platform": "",
+                            "ua": "Mozilla/5.0 MicroMessenger/8.0.50",
+                            "ip": "198.51.100.11",
+                            "net": "198.51.100.0/24",
+                            "last_seen": "2026-11-29T00:01:00",
+                        },
+                        {
+                            "client": "Clash Verge",
+                            "platform": "电脑端",
+                            "ua": "clash-verge/v2.2.0",
+                            "ip": "198.51.100.12",
+                            "net": "198.51.100.0/24",
+                            "last_seen": "2026-11-29T00:02:00",
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        filtered = self.namespace["subscription_clients_for_user"]("alice")
+        self.assertEqual([row["client"] for row in filtered], ["Clash Verge"])
+        self.assertIsNone(
+            self.namespace["check_subscription_device_limit"](
+                "alice", {"max_sub_devices": 2}, "Shadowrocket/2400", "198.51.100.88"
+            )
+        )
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []
