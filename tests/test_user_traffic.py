@@ -1101,6 +1101,104 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn('id="limitTrafficInput"', panel)
         self.assertIn("max_monthly_gb", panel)
 
+    def test_browser_subscription_request_returns_guide_without_consuming_slot(self):
+        is_browser = self.namespace["is_browser_subscription_request"]
+        self.assertTrue(
+            is_browser(
+                {
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Sec-Fetch-Dest": "document",
+                    "Sec-Fetch-Mode": "navigate",
+                }
+            )
+        )
+        self.assertTrue(is_browser({"User-Agent": "Mozilla/5.0 MicroMessenger/8.0.50"}))
+        self.assertTrue(is_browser({"User-Agent": "TelegramBot (like TwitterBot)"}))
+        # 代理客户端和 curl 必须识别为非浏览器（哪怕误带 Accept: text/html）
+        self.assertFalse(is_browser({"User-Agent": "clash-verge/v2.2.0", "Accept": "*/*"}))
+        self.assertFalse(is_browser({"User-Agent": "Shadowrocket/2400 CFNetwork/1496"}))
+        self.assertFalse(is_browser({"User-Agent": "v2rayNG/1.9.10"}))
+        self.assertFalse(is_browser({"User-Agent": "sing-box 1.11.0"}))
+        self.assertFalse(is_browser({"User-Agent": "curl/8.7.1"}))
+        self.assertFalse(
+            is_browser(
+                {
+                    "User-Agent": "ClashMetaForAndroid/2.11.5.Meta",
+                    "Accept": "text/html,*/*",
+                }
+            )
+        )
+        self.assertFalse(is_browser({}))
+
+        guide_html = self.namespace["subscription_browser_guide_html"]().decode("utf-8")
+        self.assertIn("请使用代理客户端导入订阅", guide_html)
+        self.assertIn("复制订阅链接", guide_html)
+
+        # 通过 stub handler 实测浏览器请求：返回 200 HTML 引导页，不下发配置，也不写入已导入设备
+        import io
+
+        sub_file = self.root / "sub-browser-guard.json"
+        self.namespace["SUB_CLIENTS_FILE"] = sub_file
+        self.namespace["load_users"] = lambda: {
+            "alice": {
+                "password": "secret-password-123",
+                "token": "tok-browser-test",
+                "disabled": False,
+                "max_sub_devices": 1,
+            }
+        }
+        notify_calls: list[tuple] = []
+        orig_notify = self.namespace["notify_event"]
+
+        class StubHandler:
+            command = "GET"
+            path = "/s/tok-browser-test"
+            client_address = ("198.51.100.77", 54321)
+
+            def __init__(self):
+                self.headers = {
+                    "User-Agent": "Mozilla/5.0 Safari/605.1.15",
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Sec-Fetch-Mode": "navigate",
+                }
+                self.status = None
+                self.sent_headers: dict[str, str] = {}
+                self.wfile = io.BytesIO()
+
+            def require_rate_limit(self, *_args):
+                return True
+
+            def send_response(self, status, *_args):
+                self.status = status
+
+            def send_header(self, k, v):
+                self.sent_headers[str(k).lower()] = str(v)
+
+            def end_headers(self):
+                pass
+
+            def send_error(self, status, *_args):
+                self.status = status
+
+            def send_json(self, status, _payload):
+                self.status = status
+
+        stub = StubHandler()
+        try:
+            self.namespace["notify_event"] = lambda *a, **kw: notify_calls.append(a) or True
+            self.namespace["Handler"].send_subscription(stub, "tok-browser-test")
+        finally:
+            self.namespace["notify_event"] = orig_notify
+
+        body_text = stub.wfile.getvalue().decode("utf-8")
+        self.assertEqual(stub.status, 200)
+        self.assertIn("text/html", stub.sent_headers.get("content-type", ""))
+        self.assertIn("请使用代理客户端导入订阅", body_text)
+        self.assertNotIn("secret-password-123", body_text)
+        self.assertEqual(self.namespace["subscription_clients_for_user"]("alice"), [])
+        self.assertEqual(notify_calls, [])
+
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
         calls: list[list[str]] = []

@@ -1829,6 +1829,135 @@ def subscription_ip_key(ip: str) -> str:
     return str(ipaddress.ip_network(f"{addr}/48", strict=False))
 
 
+_PROXY_OR_CLI_UA_TOKENS = (
+    "clash",
+    "mihomo",
+    "shadowrocket",
+    "quantumult",
+    "loon",
+    "stash",
+    "surge",
+    "v2ray",
+    "sing-box",
+    "sfi",
+    "sfm",
+    "sfa",
+    "nekobox",
+    "sagernet",
+    "surfboard",
+    "husi",
+    "exclave",
+    "hiddify",
+    "karing",
+    "flclash",
+    "happ",
+    "v2raytun",
+    "kitsunebi",
+    "nekoray",
+    "curl/",
+    "wget/",
+)
+_CHAT_PREVIEW_UA_TOKENS = (
+    "micromessenger",
+    "telegrambot",
+    "whatsapp",
+    "discordbot",
+    "slackbot",
+    "qq/",
+    "weibo",
+    "dingtalk",
+    "lark",
+    "feishu",
+)
+
+
+def _header_ci(headers: Any, name: str) -> str:
+    if headers is None or not hasattr(headers, "get"):
+        return ""
+    val = headers.get(name)
+    if val is None and isinstance(headers, dict):
+        low = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == low:
+                val = v
+                break
+    return str(val or "").strip()
+
+
+def is_browser_subscription_request(headers: Any) -> bool:
+    """识别浏览器直接访问或聊天软件链接预览，避免泄露配置或误占导入名额。"""
+    if headers is None or not hasattr(headers, "get"):
+        return False
+    ua_low = _header_ci(headers, "User-Agent").lower()
+    if any(token in ua_low for token in _PROXY_OR_CLI_UA_TOKENS):
+        return False
+    sec_fetch_dest = _header_ci(headers, "Sec-Fetch-Dest").lower()
+    sec_fetch_mode = _header_ci(headers, "Sec-Fetch-Mode").lower()
+    if sec_fetch_dest == "document" or sec_fetch_mode == "navigate":
+        return True
+    accept_low = _header_ci(headers, "Accept").lower()
+    if "text/html" in accept_low:
+        return True
+    if any(token in ua_low for token in _CHAT_PREVIEW_UA_TOKENS):
+        return True
+    return False
+
+
+def subscription_browser_guide_html() -> bytes:
+    """浏览器打开订阅链接时展示的简洁引导页，不下发任何节点配置或凭据。"""
+    html = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>请使用代理客户端导入订阅</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f7f7f6;--card:#fff;--line:#e4e4e1;--text:#111;--muted:#5c5c59;--accent:#2a78d6}
+  @media(prefers-color-scheme:dark){:root{--bg:#111;--card:#181818;--line:#2a2a29;--text:#ececea;--muted:#a3a3a0;--accent:#3987e5}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.6}
+  .card{width:min(440px,100%);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:24px}
+  h1{margin:0 0 10px;font-size:18px}
+  p{margin:0 0 14px;font-size:14px;color:var(--muted)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;padding:9px 16px;border:0;border-radius:6px;background:var(--accent);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  .btn:active{opacity:.88}
+  .tip{margin-top:12px;font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>请使用代理客户端导入订阅</h1>
+    <p>请复制当前页面链接到 <strong>Clash / Shadowrocket / sing-box / v2rayNG</strong> 中导入使用。</p>
+    <p>为防止误点消耗名额，浏览器或聊天软件直接打开不会下发节点配置，也不会占用导入设备名额。</p>
+    <button id="copyBtn" class="btn" type="button">复制订阅链接</button>
+    <div id="tip" class="tip" aria-live="polite"></div>
+  </main>
+  <script>
+  (function(){
+    var btn=document.getElementById("copyBtn"),tip=document.getElementById("tip");
+    btn.onclick=function(){
+      var url=window.location.href;
+      function done(){tip.textContent="已复制订阅链接，请到代理客户端粘贴导入。"}
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(url).then(done,fallback);
+      }else{fallback()}
+      function fallback(){
+        var ta=document.createElement("textarea");
+        ta.value=url;ta.style.position="fixed";ta.style.opacity="0";
+        document.body.appendChild(ta);ta.select();
+        try{document.execCommand("copy");done();}catch(e){tip.textContent="请手动复制浏览器地址栏链接。";}
+        document.body.removeChild(ta);
+      }
+    };
+  })();
+  </script>
+</body>
+</html>
+"""
+    return html.encode("utf-8")
+
+
 def extract_subscription_hwid(headers: Any) -> dict[str, str]:
     """解析现代代理客户端（Happ/FlClash/Karing/Hiddify 等）上报的 X-HWID 硬件指纹头。"""
     if headers is None or not hasattr(headers, "get"):
@@ -3050,8 +3179,9 @@ def client_ip(handler: BaseHTTPRequestHandler) -> str:
     real = str(handler.headers.get("X-Real-IP", "") or "").strip()
     if real:
         return real
-    if handler.client_address:
-        return str(handler.client_address[0])
+    client_addr = getattr(handler, "client_address", None)
+    if client_addr:
+        return str(client_addr[0])
     return "unknown"
 
 
@@ -3235,6 +3365,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if user_is_disabled(info):
             self.send_json(403, {"ok": False, "error": "账号已被禁用"})
+            return
+        if is_browser_subscription_request(self.headers):
+            guide = subscription_browser_guide_html()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(guide)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(guide)
             return
         try:
             env = load_env()
