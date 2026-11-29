@@ -865,7 +865,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
             month_tag = str(state.get("month") or datetime.now(timezone.utc).strftime("%Y-%m"))
             schedule_user_quota_transitions(quota_exceeded, quota_restore, month_tag)
 
-        if not hy2_is_off() and online:
+        if not hy2_is_off():
             enforce_online_device_limits(users, online, env.get("API_SECRET", ""))
 
         # 后台预热公网 IP 归属地缓存，避免点开「流量分析」时首次冷查询卡顿
@@ -2354,42 +2354,81 @@ def check_subscription_device_limit(
     return None
 
 
+_ONLINE_OVER_LIMIT_LOCK = threading.Lock()
+_ONLINE_OVER_LIMIT_STATE: dict[str, tuple[float, float, int]] = {}
+ONLINE_LIMIT_MIN_HITS = 3
+ONLINE_LIMIT_GRACE_SECONDS = 40.0
+
+
 def enforce_online_device_limits(
-    users: dict[str, Any], online: dict[str, Any], secret: str
+    users: dict[str, Any],
+    online: dict[str, Any],
+    secret: str,
+    *,
+    now: Optional[float] = None,
+    min_hits: int = ONLINE_LIMIT_MIN_HITS,
+    grace_seconds: float = ONLINE_LIMIT_GRACE_SECONDS,
 ) -> list[str]:
-    """校验同时在线设备上限（方案 B）：HY2 在线数超限时自动踢下线。"""
+    """校验同时在线设备上限（方案 B）：连续超限防抖确认后踢下线，避免切网/端口跳跃误杀。"""
     if not secret or not isinstance(users, dict) or not isinstance(online, dict):
         return []
-    over_limit: list[str] = []
-    for username, info in users.items():
-        if user_is_disabled(info):
-            continue
-        limit = user_max_online_devices(info)
-        if limit <= 0:
-            continue
-        raw = mapping_get_ci(online, username, users)
-        try:
-            devices = int(raw or 0)
-        except (TypeError, ValueError):
-            devices = 0
-        if devices > limit:
-            over_limit.append(username)
-    if over_limit:
-        try:
-            kick_users(over_limit, secret)
-            print(
-                f"[hy2-aio] online device limit exceeded, kicked: {', '.join(over_limit)}",
-                flush=True,
-            )
+    ts = time.monotonic() if now is None else float(now)
+    required_hits = max(1, int(min_hits))
+    required_grace = max(0.0, float(grace_seconds))
+    stale_gap = max(required_grace * 2.0, 90.0)
+
+    over_details: list[tuple[str, int, int]] = []
+    with _ONLINE_OVER_LIMIT_LOCK:
+        for stale_user in [u for u in _ONLINE_OVER_LIMIT_STATE if u not in users]:
+            _ONLINE_OVER_LIMIT_STATE.pop(stale_user, None)
+        for username, info in users.items():
+            if user_is_disabled(info):
+                _ONLINE_OVER_LIMIT_STATE.pop(username, None)
+                continue
+            limit = user_max_online_devices(info)
+            if limit <= 0:
+                _ONLINE_OVER_LIMIT_STATE.pop(username, None)
+                continue
+            raw = mapping_get_ci(online, username, users)
+            try:
+                devices = int(raw or 0)
+            except (TypeError, ValueError):
+                devices = 0
+            if devices <= limit:
+                _ONLINE_OVER_LIMIT_STATE.pop(username, None)
+                continue
+            prev = _ONLINE_OVER_LIMIT_STATE.get(username)
+            if prev is None or ts < prev[1] or (ts - prev[1]) > stale_gap:
+                first_at, hits = ts, 1
+            else:
+                first_at, hits = prev[0], prev[2] + 1
+            _ONLINE_OVER_LIMIT_STATE[username] = (first_at, ts, hits)
+            if hits >= required_hits and (ts - first_at) >= required_grace:
+                over_details.append((username, devices, limit))
+
+    if not over_details:
+        return []
+
+    over_limit = [name for name, _, _ in over_details]
+    try:
+        kick_users(over_limit, secret)
+        with _ONLINE_OVER_LIMIT_LOCK:
             for name in over_limit:
-                notify_event(
-                    "device_limit",
-                    f"online_limit:{name}",
-                    "HY2 在线设备超限",
-                    f"用户 {name} 同时在线设备超过上限，已自动踢下线。",
-                )
-        except Exception as error:
-            print(f"[hy2-aio] online limit kick failed: {error}", flush=True)
+                _ONLINE_OVER_LIMIT_STATE.pop(name, None)
+        summary = ", ".join(f"{name} ({devices}/{limit})" for name, devices, limit in over_details)
+        print(
+            f"[hy2-aio] online device limit exceeded, kicked: {summary}",
+            flush=True,
+        )
+        for name, devices, limit in over_details:
+            notify_event(
+                "device_limit",
+                f"online_limit:{name}",
+                "HY2 在线设备超限",
+                f"用户 {name} 持续超过同时在线上限（当前 {devices} / 上限 {limit}），已自动踢下线。",
+            )
+    except Exception as error:
+        print(f"[hy2-aio] online limit kick failed: {error}", flush=True)
     return over_limit
 
 
@@ -3929,9 +3968,10 @@ def collector_loop() -> None:
             threading.Thread(
                 target=_sync_rulesets_background, daemon=True, name="hy2-aio-rules-sync"
             ).start()
-        for _ in range(4):
+        for idx in range(4):
             time.sleep(15)
-            _quick_enforce_online_limits()
+            if idx < 3:
+                _quick_enforce_online_limits()
 
 
 def main() -> None:

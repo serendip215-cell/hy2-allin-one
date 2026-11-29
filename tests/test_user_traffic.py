@@ -952,11 +952,17 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn('id="resetAllSubBtn"', panel)
         self.assertIn("api/sub-clients/reset-all", panel)
 
-        # 方案 B：同时在线设备超限时自动踢下线
+        # 方案 B：同时在线设备需持续超限（防抖确认）才踢下线并携带明细通知
         kicked: list[list[str]] = []
+        notify_calls: list[tuple[str, str, str, str]] = []
         orig_kick = self.namespace["kick_users"]
+        orig_notify = self.namespace["notify_event"]
+        self.namespace["_ONLINE_OVER_LIMIT_STATE"].clear()
         try:
             self.namespace["kick_users"] = lambda names, secret: kicked.append(list(names)) or len(names)
+            self.namespace["notify_event"] = lambda event_type, dedup_key, title, body: (
+                notify_calls.append((event_type, dedup_key, title, body)) or True
+            )
             users = {
                 "alice": {"max_online_devices": 2, "disabled": False},
                 "bob": {"max_online_devices": 2, "disabled": False},
@@ -964,12 +970,55 @@ class ClientIpAndSortTests(unittest.TestCase):
                 "dave": {"max_online_devices": 1, "disabled": True},
             }
             online = {"alice": 3, "bob": 2, "carol": 5, "dave": 2}
-            over = self.namespace["enforce_online_device_limits"](users, online, "secret")
+            # 切网/端口跳跃引起的短时重叠（前两次）不踢人、不告警
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](users, online, "secret", now=100.0),
+                [],
+            )
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](users, online, "secret", now=115.0),
+                [],
+            )
+            self.assertEqual(kicked, [])
+            # 恢复到上限内后清除累计，避免偶发毛刺累加
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](
+                    users, {"alice": 2, "bob": 2, "carol": 5, "dave": 2}, "secret", now=130.0
+                ),
+                [],
+            )
+            # 连续超限但未满 40 秒仍不踢人
+            for ts in (145.0, 160.0, 175.0):
+                self.assertEqual(
+                    self.namespace["enforce_online_device_limits"](users, online, "secret", now=ts),
+                    [],
+                )
+            # 持续超限满 40 秒且命中至少 3 次才踢人并告警
+            over = self.namespace["enforce_online_device_limits"](users, online, "secret", now=190.0)
+            self.assertEqual(over, ["alice"])
+            self.assertEqual(kicked, [["alice"]])
+            self.assertEqual(len(notify_calls), 1)
+            self.assertIn("当前 3 / 上限 2", notify_calls[0][3])
+            # 踢完后重置状态，单次后续检测不会立刻重踢
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](users, online, "secret", now=205.0),
+                [],
+            )
+            # 间隔过久（>90s）的孤立采样自动重置，不累计误杀
+            self.namespace["_ONLINE_OVER_LIMIT_STATE"].clear()
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](users, online, "secret", now=300.0),
+                [],
+            )
+            self.assertEqual(
+                self.namespace["enforce_online_device_limits"](users, online, "secret", now=500.0),
+                [],
+            )
+            self.assertEqual(kicked, [["alice"]])
         finally:
             self.namespace["kick_users"] = orig_kick
-
-        self.assertEqual(over, ["alice"])
-        self.assertEqual(kicked, [["alice"]])
+            self.namespace["notify_event"] = orig_notify
+            self.namespace["_ONLINE_OVER_LIMIT_STATE"].clear()
 
         panel = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="limitModal"', panel)
