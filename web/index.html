@@ -29,7 +29,7 @@
 :root{
   --bg:#ffffff;--surface:#ffffff;--surface-2:#f5f5f4;--surface-3:#e9e9e7;
   --line:#e4e4e1;--text:#111111;--muted:#5c5c59;--faint:#8c8c88;
-  --accent:#2a78d6;--bad:#d9463f;
+  --accent:#2a78d6;--ok:#16a34a;--bad:#d9463f;
   --radius:6px;--drawer:320px;
   /* 中文永远排在 webfont 之后：latin 子集不含汉字，浏览器会逐字回退到
      系统中文（Win 微软雅黑 / Mac 苹方 / Linux Noto），不会出现豆腐块。 */
@@ -43,7 +43,7 @@
 html[data-theme="dark"]{
   --bg:#111111;--surface:#161616;--surface-2:#1e1e1e;--surface-3:#2a2a2a;
   --line:#2a2a29;--text:#ececea;--muted:#a3a3a0;--faint:#6f6f6c;
-  --accent:#3987e5;--bad:#d9463f;
+  --accent:#3987e5;--ok:#34d399;--bad:#d9463f;
   --shadow:0 12px 32px rgba(0,0,0,.45);
   color-scheme:dark;
 }
@@ -121,7 +121,7 @@ tr.disabled td{opacity:.55}
 .notify-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .status-cell{display:flex;flex-direction:column;gap:2px;align-items:flex-start}
 .status-dot{display:inline-flex;align-items:center;gap:6px}
-.status-dot.on{color:var(--accent)}.status-dot.ban{color:var(--bad)}.status-dot.off{color:var(--faint)}
+.status-dot.on{color:var(--ok);font-weight:600}.status-dot.ban{color:var(--bad)}.status-dot.off{color:var(--faint)}
 .status-active{font-size:13px;color:var(--faint);font-family:var(--mono)}
 .status-loc{font-size:12px;color:var(--muted);white-space:nowrap}
 .user-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
