@@ -2007,9 +2007,13 @@ def _platform_from_hwid(dev_os: str, dev_model: str, fallback: str) -> str:
 
 
 def record_subscription_client(
-    username: str, user_agent: str, ip: str, headers: Any = None
+    username: str,
+    user_agent: str,
+    ip: str,
+    headers: Any = None,
+    is_browser: bool = False,
 ) -> None:
-    """记录用户最近拉取订阅的客户端与平台（优先按 X-HWID 绑定硬件设备）。"""
+    """记录用户最近拉取订阅的客户端与平台（优先按 X-HWID 绑定硬件设备；浏览器访问单独保留，不挤占代理客户端名额）。"""
     username = str(username or "").strip()
     if not username:
         return
@@ -2020,6 +2024,7 @@ def record_subscription_client(
     ip_clean = str(ip or "").strip()
     net_key = subscription_ip_key(ip_clean)
     now = iso_now()
+    entry_is_browser = bool(is_browser or _is_legacy_browser_sub_entry(client_name, user_agent))
     entry = {
         "client": client_name,
         "platform": platform,
@@ -2028,6 +2033,7 @@ def record_subscription_client(
         "net": net_key,
         "hwid": hwid,
         "last_seen": now,
+        "browser": entry_is_browser,
     }
     with _SUB_CLIENTS_LOCK:
         store = read_json(SUB_CLIENTS_FILE, {})
@@ -2037,7 +2043,15 @@ def record_subscription_client(
         if not isinstance(rows, list):
             rows = []
 
+        def _row_is_browser(row: dict[str, Any]) -> bool:
+            return bool(row.get("browser")) or _is_legacy_browser_sub_entry(
+                str(row.get("client") or "").strip(),
+                str(row.get("ua") or "").strip(),
+            )
+
         def _same_device(row: dict[str, Any]) -> bool:
+            if _row_is_browser(row) != entry_is_browser:
+                return False
             row_hwid = str(row.get("hwid") or "").strip()
             if hwid:
                 return bool(row_hwid) and row_hwid == hwid
@@ -2053,15 +2067,14 @@ def record_subscription_client(
         updated = [
             row
             for row in rows
-            if isinstance(row, dict)
-            and not _same_device(row)
-            and not _is_legacy_browser_sub_entry(
-                str(row.get("client") or "").strip(),
-                str(row.get("ua") or "").strip(),
-            )
+            if isinstance(row, dict) and not _same_device(row)
         ]
         updated.insert(0, entry)
-        store[username] = updated[:SUB_CLIENT_MAX]
+        proxy_rows = [row for row in updated if not _row_is_browser(row)][:SUB_CLIENT_MAX]
+        browser_rows = [row for row in updated if _row_is_browser(row)][:SUB_CLIENT_MAX]
+        merged = proxy_rows + browser_rows
+        merged.sort(key=lambda row: str(row.get("last_seen") or ""), reverse=True)
+        store[username] = merged
         atomic_json(SUB_CLIENTS_FILE, store)
         try:
             os.chmod(SUB_CLIENTS_FILE, 0o640)
@@ -2070,7 +2083,7 @@ def record_subscription_client(
 
 
 def _is_legacy_browser_sub_entry(client_name: str, ua: str) -> bool:
-    """识别升级前已写入磁盘的浏览器/聊天预览记录，读取与落盘时自动过滤。"""
+    """识别历史或显式标记的浏览器/聊天预览记录（仍不计入设备限额，但在面板展示中保留）。"""
     if client_name == "浏览器":
         return True
     ua_low = str(ua or "").lower()
@@ -2081,20 +2094,24 @@ def _is_legacy_browser_sub_entry(client_name: str, ua: str) -> bool:
     return "mozilla/" in ua_low or any(token in ua_low for token in _CHAT_PREVIEW_UA_TOKENS)
 
 
-def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
+def subscription_clients_for_user(
+    username: str, *, include_browser: bool = False
+) -> list[dict[str, Any]]:
     store = read_json(SUB_CLIENTS_FILE, {})
     if not isinstance(store, dict):
         return []
     rows = store.get(username)
     if not isinstance(rows, list):
         return []
-    result: list[dict[str, str]] = []
+    max_items = SUB_CLIENT_MAX * 2 if include_browser else SUB_CLIENT_MAX
+    result: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         client_name = str(row.get("client") or "").strip()
         ua = str(row.get("ua") or "").strip()
-        if _is_legacy_browser_sub_entry(client_name, ua):
+        is_browser = bool(row.get("browser")) or _is_legacy_browser_sub_entry(client_name, ua)
+        if is_browser and not include_browser:
             continue
         platform = str(row.get("platform") or "").strip()
         if not platform and ua:
@@ -2112,9 +2129,10 @@ def subscription_clients_for_user(username: str) -> list[dict[str, str]]:
                 "net": str(row.get("net") or "").strip(),
                 "hwid": str(row.get("hwid") or "").strip(),
                 "last_seen": str(row.get("last_seen") or "").strip(),
+                "browser": is_browser,
             }
         )
-        if len(result) >= SUB_CLIENT_MAX:
+        if len(result) >= max_items:
             break
     return result
 
@@ -2785,7 +2803,7 @@ def user_traffic_analysis(username: str) -> dict[str, Any]:
                 "total": delta_total,
             }
     visible_clients = client_ips[:CLIENT_IP_MAX]
-    sub_clients = subscription_clients_for_user(username)
+    sub_clients = subscription_clients_for_user(username, include_browser=True)
     ip_locations = lookup_ip_locations(
         [
             egress,
@@ -3392,6 +3410,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"ok": False, "error": "账号已被禁用"})
             return
         if is_browser_subscription_request(self.headers):
+            try:
+                record_subscription_client(
+                    username,
+                    self.headers.get("User-Agent", ""),
+                    client_ip(self),
+                    headers=self.headers,
+                    is_browser=True,
+                )
+            except Exception:
+                pass
             guide = subscription_browser_guide_html()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

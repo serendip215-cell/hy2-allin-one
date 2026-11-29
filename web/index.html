@@ -309,6 +309,7 @@ html[data-theme="dark"] .busy-scrim{background:rgba(0,0,0,.55)}
 .sub-clients .sub-title{font-size:13px;color:var(--text);flex:none}
 .sub-clients .sub-empty{font-size:13px;color:var(--muted)}
 .sub-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:12px;line-height:1.5;color:var(--text);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+.sub-pill.browser{border-style:dashed;color:var(--muted)}
 .sub-pill .plat{color:var(--accent);font-weight:600}
 .sub-pill .ago{color:var(--faint);font-family:var(--mono);font-size:11.5px}
 .sub-toggle{display:inline-flex;align-items:center;padding:2px 9px;border-radius:99px;border:1px dashed var(--line);background:transparent;color:var(--accent);font-size:12px;line-height:1.5;cursor:pointer;flex-shrink:0}
@@ -1671,11 +1672,12 @@ function renderSubClients(list){
   const hasMore=list.length>SUB_CLIENTS_PREVIEW;
   const shown=hasMore&&!subClientsExpanded?list.slice(0,SUB_CLIENTS_PREVIEW):list;
   shown.forEach(item=>{
-    const tip=[item.ua,item.ip,item.location].filter(Boolean).join(" · ");
+    const isBrowser=Boolean(item.browser);
+    const tip=[isBrowser?"浏览器访问（未下发配置，不占名额）":"",item.ua,item.ip,item.location].filter(Boolean).join(" · ");
     const parts=[el("span",{text:item.client||"未知客户端"})];
     if(item.platform)parts.push(el("span",{className:"plat",text:"· "+item.platform}));
     if(item.last_seen)parts.push(el("span",{className:"ago",text:"· "+relTime(item.last_seen)}));
-    root.append(el("span",{className:"sub-pill",title:tip},...parts));
+    root.append(el("span",{className:"sub-pill"+(isBrowser?" browser":""),title:tip},...parts));
   });
   if(hasMore){
     const btn=el("button",{

@@ -1197,9 +1197,15 @@ class ClientIpAndSortTests(unittest.TestCase):
         self.assertIn("请使用代理客户端导入订阅", body_text)
         self.assertNotIn("secret-password-123", body_text)
         self.assertEqual(self.namespace["subscription_clients_for_user"]("alice"), [])
+        browser_rows = self.namespace["subscription_clients_for_user"](
+            "alice", include_browser=True
+        )
+        self.assertEqual(len(browser_rows), 1)
+        self.assertTrue(browser_rows[0]["browser"])
+        self.assertEqual(browser_rows[0]["client"], "浏览器")
         self.assertEqual(notify_calls, [])
 
-        # 历史遗留的「浏览器」/聊天预览记录在读取与限额校验时自动过滤，释放名额
+        # 浏览器/聊天预览记录在设备限额校验与数量统计时不计入，但在面板展示中保留
         sub_file.write_text(
             json.dumps(
                 {
@@ -1235,11 +1241,21 @@ class ClientIpAndSortTests(unittest.TestCase):
         )
         filtered = self.namespace["subscription_clients_for_user"]("alice")
         self.assertEqual([row["client"] for row in filtered], ["Clash Verge"])
+        all_rows = self.namespace["subscription_clients_for_user"](
+            "alice", include_browser=True
+        )
+        self.assertEqual(
+            [(row["client"], row["browser"]) for row in all_rows],
+            [("浏览器", True), ("MicroMessenger", True), ("Clash Verge", False)],
+        )
         self.assertIsNone(
             self.namespace["check_subscription_device_limit"](
                 "alice", {"max_sub_devices": 2}, "Shadowrocket/2400", "198.51.100.88"
             )
         )
+        index_html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        self.assertIn(".sub-pill.browser", index_html)
+        self.assertIn("浏览器访问（未下发配置，不占名额）", index_html)
 
     def test_lookup_ip_locations_batches_caches_and_exposes_in_traffic_analysis(self):
         self.namespace["_IP_GEO_CACHE"].clear()
