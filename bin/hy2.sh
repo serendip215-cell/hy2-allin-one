@@ -13,6 +13,14 @@ REPO_SLUG="${HY2_REPO:-$DEFAULT_REPO_SLUG}"
 if [ "${1:-}" = "upgrade" ]; then
   [ "$(id -u)" -eq 0 ] || { printf '%s\n' "需要 root。已是 root：hy2 upgrade；有 sudo：sudo hy2 upgrade" >&2; exit 1; }
   env_file="${HY2_ENV_FILE:-/etc/hy2-aio/config.env}"
+  if [ -z "${HY2_REPO:-}" ] && [ -f "$env_file" ]; then
+    saved_repo="$(awk -F= '/^HY2_REPO=/{gsub(/\r/,""); print $2; exit}' "$env_file" || true)"
+    [ -n "$saved_repo" ] && REPO_SLUG="$saved_repo"
+  fi
+  persist_repo=""
+  if [ -n "${HY2_REPO:-}" ] || [ "$REPO_SLUG" != "$DEFAULT_REPO_SLUG" ]; then
+    persist_repo="$REPO_SLUG"
+  fi
   ref="${HY2_REPO_REF:-}"
   persist=""
   if [ -z "$ref" ] && [ -f "$env_file" ]; then
@@ -137,7 +145,7 @@ if [ "${1:-}" = "upgrade" ]; then
   # 保留 —— 那样 hy2 upgrade 只更新脚本、永远不升内核，而 status 又提示
   # 「可升级到 vX」，形成死循环（真机上卡了整整一轮才找到这里）。
   HY2_REPO="$REPO_SLUG" HY2_REPO_REF="$ref" HY2_REPO_URL="${HY2_REPO_URL:-$raw_base}" \
-    HY2_PERSIST_TRACK="$persist" HY2_UPGRADE_BANNER=1 HY2_FETCH_COMMIT="$fetch_commit" \
+    HY2_PERSIST_TRACK="$persist" HY2_PERSIST_REPO="$persist_repo" HY2_UPGRADE_BANNER=1 HY2_FETCH_COMMIT="$fetch_commit" \
     bash "$tmp/hy2.sh" repair 1
   exit $?
 fi

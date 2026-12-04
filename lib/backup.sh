@@ -232,7 +232,7 @@ repair_cmd() {
     # 拿不到 FETCH_COMMIT(本地开发直装)才退回 core.sh 的构建版本
     full_version="$AIO_VERSION"
   fi
-  python3 - "$ENV_FILE" "$full_version" "${HY2_PERSIST_TRACK:-}" "${HY2_FETCH_MODULES_SHA:-}" "${HY2_FETCH_COMMIT:-}" <<'PY'
+  python3 - "$ENV_FILE" "$full_version" "${HY2_PERSIST_TRACK:-}" "${HY2_FETCH_MODULES_SHA:-}" "${HY2_FETCH_COMMIT:-}" "${HY2_PERSIST_REPO:-}" <<'PY'
 import os
 import re
 import sys
@@ -243,6 +243,7 @@ version = sys.argv[2]
 track = sys.argv[3] if len(sys.argv) > 3 else ""
 modules_sha = sys.argv[4] if len(sys.argv) > 4 else ""
 repo_sha = sys.argv[5] if len(sys.argv) > 5 else ""
+persist_repo = sys.argv[6].strip() if len(sys.argv) > 6 else ""
 if not re.fullmatch(r"[0-9a-fA-F]{40}", repo_sha or ""):
     repo_sha = ""
 lines = path.read_text(encoding="utf-8").splitlines()
@@ -253,6 +254,7 @@ found_idle = False
 found_track = False
 found_modules = False
 found_repo_sha = False
+found_repo = False
 output = []
 for line in lines:
     if line.startswith("AIO_VERSION="):
@@ -278,6 +280,9 @@ for line in lines:
         else:
             output.append(line)
             found_repo_sha = True
+    elif line.startswith("HY2_REPO="):
+        output.append(f"HY2_REPO={persist_repo}" if persist_repo else line)
+        found_repo = True
     elif line.startswith("OBFS_ENABLED="):
         output.append(line)
         found_obfs = True
@@ -300,6 +305,8 @@ if modules_sha and not found_modules:
     output.append(f"HY2_MODULES_SHA={modules_sha}")
 if repo_sha and not found_repo_sha:
     output.append(f"HY2_REPO_SHA={repo_sha}")
+if persist_repo and not found_repo:
+    output.append(f"HY2_REPO={persist_repo}")
 if not found_obfs:
     output.append("OBFS_ENABLED=true")
 if not found_keep:

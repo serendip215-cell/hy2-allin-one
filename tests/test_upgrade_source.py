@@ -832,6 +832,95 @@ cat "$hy2_testdir/trace.log"
             self.assertNotIn("HY2_REPO_SHA=", released)
             self.assertNotIn("HY2_TRACK_REF=", released)
 
+    def test_repair_persist_saves_and_preserves_hy2_repo(self):
+        persist_py = persist_env_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "config.env"
+            env_file.write_text("AIO_VERSION=2.1.1\nHY2_TRACK_REF=main\n", encoding="utf-8")
+            script = Path(tmp) / "persist.py"
+            script.write_text(persist_py, encoding="utf-8")
+
+            completed = subprocess.run(
+                [sys.executable, str(script), str(env_file), "2.1.1", "main", "", "", "serendip215-cell/hy2-allin-one"],
+                cwd=tmp,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertIn("HY2_REPO=serendip215-cell/hy2-allin-one", env_file.read_text(encoding="utf-8"))
+
+            completed = subprocess.run(
+                [sys.executable, str(script), str(env_file), "2.1.1", "main", "", "", ""],
+                cwd=tmp,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertIn("HY2_REPO=serendip215-cell/hy2-allin-one", env_file.read_text(encoding="utf-8"))
+
+    def test_bin_hy2_reads_saved_hy2_repo_from_config_env(self):
+        result = run_bash(
+            """
+set -Eeuo pipefail
+hy2_testdir="$(mktemp -d)"
+trap 'rm -rf "$hy2_testdir"' EXIT
+mkdir -p "$hy2_testdir/commands"
+cat > "$hy2_testdir/commands/curl" <<'EOS'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HY2_TESTDIR/trace.log"
+exit 1
+EOS
+chmod +x "$hy2_testdir/commands/curl"
+cat > "$hy2_testdir/commands/id" <<'EOS'
+#!/bin/sh
+printf '0\n'
+EOS
+chmod +x "$hy2_testdir/commands/id"
+export HY2_TESTDIR="$hy2_testdir"
+export HY2_REPO_REF=main
+export HY2_ENV_FILE="$hy2_testdir/config.env"
+unset HY2_REPO || true
+printf 'AIO_VERSION=2.1.1\nHY2_REPO=serendip215-cell/hy2-allin-one\n' > "$hy2_testdir/config.env"
+env PATH="$hy2_testdir/commands:/usr/bin:/bin" /bin/bash "$PWD/bin/hy2.sh" upgrade || true
+cat "$hy2_testdir/trace.log"
+"""
+        )
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
+        self.assertIn("serendip215-cell/hy2-allin-one", result.stdout)
+        self.assertNotIn("keiraee/hy2-allin-one", result.stdout)
+
+    def test_hy2_sh_reads_saved_hy2_repo_from_config_env(self):
+        result = run_bash(
+            """
+set -Eeuo pipefail
+hy2_testdir="$(mktemp -d)"
+trap 'rm -rf "$hy2_testdir"' EXIT
+source "$PWD/hy2.sh"
+_bootstrap_curl() {
+  case "$1" in
+    *"api.github.com/repos/serendip215-cell/hy2-allin-one/commits/main"*)
+      printf '{"sha":"0123456789abcdef0123456789abcdef01234567"}\n'
+      return 0
+      ;;
+  esac
+  return 1
+}
+export HY2_ENV_FILE="$hy2_testdir/config.env"
+unset HY2_REPO || true
+HY2_REPO_REF=main
+printf 'AIO_VERSION=2.1.1\nHY2_REPO=serendip215-cell/hy2-allin-one\n' > "$HY2_ENV_FILE"
+resolve_upgrade_source >/dev/null
+printf 'SLUG=%s\nPERSIST=%s\n' "$REPO_SLUG" "${HY2_PERSIST_REPO:-}"
+"""
+        )
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
+        self.assertIn("SLUG=serendip215-cell/hy2-allin-one", result.stdout)
+        self.assertIn("PERSIST=serendip215-cell/hy2-allin-one", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

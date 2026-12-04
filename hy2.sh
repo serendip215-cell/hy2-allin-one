@@ -323,7 +323,7 @@ load_installed_modules() {
 
 resolve_latest_repo_ref() {
   local tag payload
-  REPO_SLUG="${HY2_REPO:-$DEFAULT_REPO_SLUG}"
+  REPO_SLUG="${HY2_REPO:-${REPO_SLUG:-$DEFAULT_REPO_SLUG}}"
   payload="$(_bootstrap_curl "https://api.github.com/repos/${REPO_SLUG}/releases/latest")" \
     || _bootstrap_die "无法获取 GitHub latest release（${REPO_SLUG}）"
   tag="$(printf '%s' "$payload" | python3 -c 'import sys, json; print(json.load(sys.stdin)["tag_name"])')" \
@@ -341,9 +341,24 @@ read_saved_track_ref() {
   printf '%s' "$value"
 }
 
+read_saved_repo_slug() {
+  local env_file="${HY2_ENV_FILE:-/etc/hy2-aio/config.env}" value=""
+  if [ -f "$env_file" ]; then
+    value="$(awk -F= '/^HY2_REPO=/{gsub(/\r/,""); print $2; exit}' "$env_file" || true)"
+  fi
+  printf '%s' "$value"
+}
+
 resolve_upgrade_source() {
-  local requested="${HY2_REPO_REF:-}"
-  REPO_SLUG="${HY2_REPO:-$DEFAULT_REPO_SLUG}"
+  local requested="${HY2_REPO_REF:-}" saved_repo=""
+  if [ -z "${HY2_REPO:-}" ]; then
+    saved_repo="$(read_saved_repo_slug)"
+  fi
+  REPO_SLUG="${HY2_REPO:-${saved_repo:-$DEFAULT_REPO_SLUG}}"
+  if [ -n "${HY2_REPO:-}" ] || [ -n "$saved_repo" ] || [ "$REPO_SLUG" != "$DEFAULT_REPO_SLUG" ]; then
+    HY2_PERSIST_REPO="$REPO_SLUG"
+    export HY2_PERSIST_REPO
+  fi
   if [ -z "$requested" ]; then
     requested="$(read_saved_track_ref)"
   fi
@@ -622,6 +637,9 @@ EOF
   fi
   if is_commit_sha "${HY2_FETCH_COMMIT:-}"; then
     printf 'HY2_REPO_SHA=%s\n' "$HY2_FETCH_COMMIT" >> "$ENV_FILE"
+  fi
+  if [ -n "${HY2_REPO:-}" ] || [ "${REPO_SLUG:-$DEFAULT_REPO_SLUG}" != "$DEFAULT_REPO_SLUG" ]; then
+    printf 'HY2_REPO=%s\n' "${REPO_SLUG:-$HY2_REPO}" >> "$ENV_FILE"
   fi
   chown root:hy2-aio "$ENV_FILE"
   chmod 0640 "$ENV_FILE"
@@ -906,6 +924,10 @@ main() {
                 export HY2_PERSIST_TRACK
                 ;;
             esac
+          fi
+          if [ -z "${HY2_PERSIST_REPO:-}" ] && [ -n "${HY2_REPO:-}" ]; then
+            HY2_PERSIST_REPO="$HY2_REPO"
+            export HY2_PERSIST_REPO
           fi
           REPO_TRACK="${REPO_TRACK:-${HY2_PERSIST_TRACK:-$REPO_REF}}"
           log_upgrade_plan
