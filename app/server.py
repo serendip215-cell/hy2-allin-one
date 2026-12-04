@@ -239,6 +239,105 @@ def mode_label(mode: dict[str, Any]) -> str:
     return f"Brutal ↑{up:g} / ↓{down:g} Mbps"
 
 
+def get_client_mode(username: str = "") -> dict[str, Any]:
+    modes = load_modes()
+    default_cfg = normalize_mode(modes.get("default", {}))
+    name = str(username or "").strip()
+    if name:
+        if not USERNAME_PATTERN.fullmatch(name):
+            raise ValueError("用户名格式错误")
+        if name not in load_users():
+            raise ValueError("用户不存在")
+        overrides = modes.get("users", {})
+        overridden = isinstance(overrides, dict) and name in overrides
+        effective = mode_for_user(name, modes)
+        return {
+            "scope": "user",
+            "username": name,
+            "default": default_cfg,
+            "default_label": mode_label(default_cfg),
+            "overridden": overridden,
+            "user_mode": normalize_mode(overrides[name]) if overridden else None,
+            "effective": effective,
+            "effective_label": mode_label(effective),
+        }
+    return {
+        "scope": "default",
+        "username": "",
+        "default": default_cfg,
+        "default_label": mode_label(default_cfg),
+        "overridden": False,
+        "effective": default_cfg,
+        "effective_label": mode_label(default_cfg),
+    }
+
+
+def save_client_mode(payload: dict[str, Any]) -> dict[str, Any]:
+    scope = str(payload.get("scope") or "default").strip().lower()
+    if scope not in ("default", "user"):
+        raise ValueError("无效的作用域")
+    username = str(payload.get("username") or "").strip()
+    if scope == "user" and not USERNAME_PATTERN.fullmatch(username):
+        raise ValueError("用户名格式错误")
+    mode_kind = str(payload.get("mode") or "").strip().lower()
+    if scope == "user" and mode_kind == "inherit":
+        new_cfg: Optional[dict[str, Any]] = None
+    elif mode_kind == "bbr":
+        new_cfg = {"mode": "bbr", "up_mbps": 0.0, "down_mbps": 0.0}
+    elif mode_kind == "brutal":
+        try:
+            up = float(payload.get("up_mbps"))
+            down = float(payload.get("down_mbps"))
+        except (TypeError, ValueError):
+            raise ValueError("Brutal 上下行带宽需在 1–2000 Mbps 之间")
+        if not math.isfinite(up) or not math.isfinite(down) or up <= 0 or down <= 0 or up > 2000 or down > 2000:
+            raise ValueError("Brutal 上下行带宽需在 1–2000 Mbps 之间")
+        new_cfg = {"mode": "brutal", "up_mbps": round(up, 2), "down_mbps": round(down, 2)}
+    else:
+        raise ValueError("无效的速率模式")
+
+    with user_mutation_lock():
+        with LOCK:
+            users = load_users()
+            if scope == "user" and username not in users:
+                raise ValueError("用户不存在")
+            modes = load_modes()
+            overrides = modes.get("users")
+            if not isinstance(overrides, dict):
+                overrides = {}
+            cleaned_users: dict[str, Any] = {}
+            for name, raw_cfg in overrides.items():
+                if name in users:
+                    cleaned_users[name] = normalize_mode(raw_cfg)
+            modes = {
+                "default": normalize_mode(modes.get("default", {})),
+                "users": cleaned_users,
+            }
+            if scope == "default":
+                modes["default"] = new_cfg  # type: ignore[assignment]
+            else:
+                if new_cfg is None:
+                    modes["users"].pop(username, None)
+                else:
+                    modes["users"][username] = new_cfg
+            atomic_json(MODE_FILE, modes)
+            try:
+                os.chmod(MODE_FILE, 0o640)
+            except OSError:
+                pass
+            publish_users_to_panel(users, iso_now())
+            effective = mode_for_user(username, modes) if scope == "user" else modes["default"]
+            return {
+                "scope": scope,
+                "username": username,
+                "default": modes["default"],
+                "default_label": mode_label(modes["default"]),
+                "overridden": (username in modes["users"]) if scope == "user" else False,
+                "effective": effective,
+                "effective_label": mode_label(effective),
+            }
+
+
 @contextmanager
 def user_mutation_lock():
     """Coordinate panel mutations with root CLI processes."""
@@ -3072,6 +3171,7 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
         for item in raw_users:
             if isinstance(item, dict) and item.get("username"):
                 existing[str(item["username"])] = item
+    modes = load_modes()
     output: list[dict[str, Any]] = []
     for username, info in sorted(users.items()):
         if not isinstance(info, dict):
@@ -3099,13 +3199,14 @@ def publish_users_to_panel(users: dict[str, Any], timestamp: str) -> None:
                 )
                 if kept
                 else "",
-                "mode": str(prev.get("mode") or "BBR 自动估速") if kept else "BBR 自动估速",
+                "mode": mode_label(mode_for_user(username, modes)),
                 "max_sub_devices": user_max_sub_devices(info),
                 "max_online_devices": user_max_online_devices(info),
                 "max_monthly_gb": user_max_monthly_gb(info),
                 "sub_device_count": len(subscription_clients_for_user(username)),
             }
         )
+    data["client_mode_default"] = mode_label(normalize_mode(modes.get("default", {})))
     data["users"] = output
     data["generated_at"] = timestamp
     server = data.get("server")
@@ -4000,6 +4101,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/notify/get":
                 self.send_json(200, {"ok": True, "config": load_notify_config()})
+                return
+            if path == "/mode/get":
+                payload = self.read_body()
+                try:
+                    result = get_client_mode(str(payload.get("username", "")).strip())
+                except ValueError as error:
+                    self.send_json(400, {"ok": False, "error": str(error)})
+                    return
+                self.send_json(200, {"ok": True, **result})
+                return
+            if path == "/mode/save":
+                payload = self.read_body()
+                try:
+                    result = save_client_mode(payload)
+                except ValueError as error:
+                    self.send_json(400, {"ok": False, "error": str(error)})
+                    return
+                self.send_json(200, {"ok": True, **result})
                 return
             if path == "/sub-clients/reset-all":
                 cleared = reset_all_subscription_clients()

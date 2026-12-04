@@ -120,6 +120,15 @@ tr.disabled td{opacity:.55}
 .check-row input{width:15px;height:15px;margin:0;accent-color:var(--accent)}
 .notify-sep{height:1px;background:var(--line);margin:12px 0}
 .notify-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mode-modal{width:min(440px,94vw)}
+.mode-radios{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.mode-opt{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius);cursor:pointer;font-size:13.5px;background:var(--surface)}
+.mode-opt:has(input:checked){border-color:var(--accent);background:var(--surface-2)}
+.mode-opt input{margin:0;accent-color:var(--accent);width:16px;height:16px;flex:none}
+.mode-presets{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+.mode-preset{font-size:12.5px;padding:5px 9px;border:1px solid var(--line);border-radius:99px;background:var(--surface);cursor:pointer;font-family:var(--mono)}
+.mode-preset:hover,.mode-preset.active{border-color:var(--accent);color:var(--accent);background:var(--surface-2)}
+.mode-bw-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .status-cell{display:flex;flex-direction:column;gap:2px;align-items:flex-start}
 .status-dot{display:inline-flex;align-items:center;gap:6px}
 .status-dot.on{color:var(--ok);font-weight:600}.status-dot.ban{color:var(--bad)}.status-dot.off{color:var(--faint)}
@@ -444,6 +453,9 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
   aside.drawer{width:min(var(--drawer),88vw)}
   .modal-scrim .modal{padding:14px}
   .modal .notify-grid{grid-template-columns:1fr}
+  .modal .mode-opt{min-height:42px}
+  .modal .mode-preset{min-height:34px;padding:6px 10px}
+  .modal .mode-bw-grid{grid-template-columns:1fr}
   .modal .modal-actions{flex-wrap:wrap}
   .modal .modal-actions .btn{min-height:38px}
   .modal .check-row{min-height:36px}
@@ -650,6 +662,13 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       </div>
     </div>
     <div class="drawer-sec">
+      <h3>速率模式</h3>
+      <div class="stack">
+        <button id="defaultModeBtn" class="btn" type="button">默认速率模式</button>
+        <p id="defaultModeHint" class="hint">当前默认：--</p>
+      </div>
+    </div>
+    <div class="drawer-sec">
       <h3>维护</h3>
       <div class="stack">
         <button id="resetAllSubBtn" class="btn" type="button">全部重置已导入设备</button>
@@ -753,6 +772,43 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         <button id="limitCancel" class="btn" type="button">取消</button>
         <button id="limitSave" class="btn primary" type="button">保存</button>
       </div>
+    </div>
+  </div>
+</div>
+<div id="modeModal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="modeTitle">
+  <div class="modal mode-modal">
+    <h3 id="modeTitle">速率模式</h3>
+    <p id="modeHint" class="hint"></p>
+    <div class="mode-radios">
+      <label id="modeOptInheritWrap" class="mode-opt"><input id="modeOptInherit" type="radio" name="clientMode" value="inherit"><span id="modeOptInheritLabel">跟随全局默认</span></label>
+      <label class="mode-opt"><input id="modeOptBbr" type="radio" name="clientMode" value="bbr"><span>BBR 自动估速（推荐，温和省流量）</span></label>
+      <label class="mode-opt"><input id="modeOptBrutal" type="radio" name="clientMode" value="brutal"><span>Brutal 定速发包（高丢包线路提速）</span></label>
+    </div>
+    <div id="modeBrutalBox" class="limit-group" hidden>
+      <label>快捷档位（点击自动填入推荐上下行）</label>
+      <div id="modePresets" class="mode-presets">
+        <button class="mode-preset" type="button" data-up="10" data-down="30">30M</button>
+        <button class="mode-preset" type="button" data-up="15" data-down="50">50M</button>
+        <button class="mode-preset" type="button" data-up="20" data-down="80">80M</button>
+        <button class="mode-preset" type="button" data-up="30" data-down="120">120M</button>
+        <button class="mode-preset" type="button" data-up="50" data-down="200">200M</button>
+        <button class="mode-preset" type="button" data-up="80" data-down="300">300M</button>
+      </div>
+      <div class="mode-bw-grid">
+        <div>
+          <label for="modeUpInput">上行带宽（Mbps）</label>
+          <input id="modeUpInput" class="input" type="number" min="1" max="2000" step="any" placeholder="例如 20">
+        </div>
+        <div>
+          <label for="modeDownInput">下行带宽（Mbps）</label>
+          <input id="modeDownInput" class="input" type="number" min="1" max="2000" step="any" placeholder="例如 80">
+        </div>
+      </div>
+    </div>
+    <p class="hint" style="margin-top:10px">修改无需重启服务端，客户端（Clash / sing-box）重新更新一次订阅即可生效。Brutal 建议填接近本地真实宽带的数值。</p>
+    <div class="modal-actions">
+      <button id="modeCancel" class="btn" type="button">取消</button>
+      <button id="modeSave" class="btn primary" type="button">保存</button>
     </div>
   </div>
 </div>
@@ -1214,6 +1270,86 @@ async function testNotify(){
       toast("测试通知发送成功（"+channels+"）");
     }catch(error){toast("测试失败："+error.message)}
   },"正在发送测试通知…");
+}
+let modeScope="default",modeUser="";
+function selectedModeKind(){
+  const checked=document.querySelector('input[name="clientMode"]:checked');
+  return checked?checked.value:"bbr";
+}
+function syncModeFormUi(){
+  const kind=selectedModeKind();
+  $("modeBrutalBox").hidden=kind!=="brutal";
+  const upVal=Number($("modeUpInput").value);
+  const downVal=Number($("modeDownInput").value);
+  $("modePresets").querySelectorAll(".mode-preset").forEach(btn=>{
+    const hit=kind==="brutal"&&Number(btn.getAttribute("data-up"))===upVal&&Number(btn.getAttribute("data-down"))===downVal;
+    btn.classList.toggle("active",hit);
+  });
+}
+function closeModeModal(){
+  $("modeModal").classList.remove("open");
+}
+async function openModeModal(scope,username){
+  modeScope=scope==="user"?"user":"default";
+  modeUser=modeScope==="user"?String(username||""):"";
+  if(modeScope==="default")setDrawer(false);
+  $("modeTitle").textContent=modeScope==="user"?("速率模式 · "+modeUser):"默认速率模式";
+  $("modeHint").textContent=modeScope==="user"?"为该用户单独指定速率模式，或跟随全局默认。":"影响所有未单独设置速率模式的用户。";
+  $("modeOptInheritWrap").hidden=modeScope!=="user";
+  $("modeOptInheritLabel").textContent="跟随全局默认";
+  $("modeOptBbr").checked=true;
+  $("modeUpInput").value="20";
+  $("modeDownInput").value="80";
+  syncModeFormUi();
+  $("modeModal").classList.add("open");
+  try{
+    const res=await apiPost("api/mode/get",modeScope==="user"?{username:modeUser}:{});
+    if(!res)return;
+    $("modeOptInheritLabel").textContent="跟随全局默认（当前："+(res.default_label||"BBR 自动估速")+"）";
+    const activeCfg=(modeScope==="user"?(res.overridden?res.user_mode:null):res.default);
+    if(modeScope==="user"&&!res.overridden){
+      $("modeOptInherit").checked=true;
+    }else if(activeCfg&&activeCfg.mode==="brutal"){
+      $("modeOptBrutal").checked=true;
+      $("modeUpInput").value=String(Number(activeCfg.up_mbps||20));
+      $("modeDownInput").value=String(Number(activeCfg.down_mbps||80));
+    }else{
+      $("modeOptBbr").checked=true;
+    }
+    if(!activeCfg||activeCfg.mode!=="brutal"){
+      const eff=res.effective;
+      if(eff&&eff.mode==="brutal"){
+        $("modeUpInput").value=String(Number(eff.up_mbps||20));
+        $("modeDownInput").value=String(Number(eff.down_mbps||80));
+      }
+    }
+    syncModeFormUi();
+  }catch(error){
+    toast("读取速率模式失败："+error.message);
+  }
+}
+async function saveMode(){
+  const mode=selectedModeKind();
+  const payload={scope:modeScope,mode};
+  if(modeScope==="user")payload.username=modeUser;
+  if(mode==="brutal"){
+    const up=Number($("modeUpInput").value);
+    const down=Number($("modeDownInput").value);
+    if(!Number.isFinite(up)||!Number.isFinite(down)||up<=0||down<=0||up>2000||down>2000){
+      toast("Brutal 上下行带宽需在 1–2000 Mbps 之间");
+      return;
+    }
+    payload.up_mbps=up;
+    payload.down_mbps=down;
+  }
+  await runMutate($("modeSave"),async()=>{
+    try{
+      await apiPost("api/mode/save",payload);
+      closeModeModal();
+      await load();
+      toast("速率模式已保存，客户端更新订阅后生效");
+    }catch(error){toast("保存失败："+error.message)}
+  },"正在保存速率模式…");
 }
 function setTrafficModal(open){
   $("trafficModal").classList.toggle("open",!!open);
@@ -2556,6 +2692,7 @@ function renderUsers(users){
       menuItem("复制密码",()=>copyCredential(user.username,"password")),
       el("div",{className:"sep"}),
       menuItem("流量分析",()=>{closeMenus();openTraffic(user.username)}),
+      menuItem("速率模式",()=>{closeMenus();openModeModal("user",user.username)}),
       menuItem("设备限制",()=>{closeMenus();setLimitModal(true,user)}),
       menuItem("改备注",()=>{closeMenus();setNoteModal(true,user.username,note)}),
       menuItem("轮换密钥",()=>rotateUser(user.username)),
@@ -2639,6 +2776,7 @@ async function load(){
       vToggle.classList.toggle("bad",vlessOn);
     }
     renderUsers(data.users);
+    $("defaultModeHint").textContent="当前默认："+(data.client_mode_default||"BBR 自动估速");
     $("errorText").textContent=(data.errors||[]).join("；");
     const errorText=$("errorText").textContent;
     const dismissed=(()=>{try{return localStorage.getItem(ERROR_KEY)}catch(e){return ""}})();
@@ -2781,6 +2919,30 @@ $("notifyCancel").onclick=closeNotifyModal;
 $("notifySave").onclick=saveNotify;
 $("notifyTest").onclick=testNotify;
 $("notifyModal").addEventListener("click",event=>{if(event.target===$("notifyModal"))closeNotifyModal()});
+$("defaultModeBtn").onclick=()=>openModeModal("default","");
+$("modeCancel").onclick=closeModeModal;
+$("modeSave").onclick=saveMode;
+$("modeModal").addEventListener("click",event=>{if(event.target===$("modeModal"))closeModeModal()});
+document.querySelectorAll('input[name="clientMode"]').forEach(inp=>{
+  inp.addEventListener("change",syncModeFormUi);
+});
+$("modePresets").querySelectorAll(".mode-preset").forEach(btn=>{
+  btn.onclick=()=>{
+    $("modeOptBrutal").checked=true;
+    $("modeUpInput").value=btn.getAttribute("data-up")||"20";
+    $("modeDownInput").value=btn.getAttribute("data-down")||"80";
+    syncModeFormUi();
+  };
+});
+[$("modeUpInput"),$("modeDownInput")].forEach(inp=>{
+  inp.addEventListener("input",syncModeFormUi);
+  inp.addEventListener("keydown",event=>{
+    if(event.key!=="Enter")return;
+    event.preventDefault();
+    if(event.repeat||mutateBusy)return;
+    saveMode();
+  });
+});
 $("resetAllSubBtn").onclick=async()=>{
   if(!confirm("确认清空所有用户的已导入订阅设备记录？\n\n清空后，所有用户都将恢复完整的订阅导入名额。"))return;
   await runMutate($("resetAllSubBtn"),async()=>{
@@ -2811,7 +2973,7 @@ document.addEventListener("click",closeMenus);
 document.addEventListener("scroll",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)},true);
 window.addEventListener("resize",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)});
 document.addEventListener("keydown",event=>{
-  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);closeNotifyModal();setTrafficModal(false);closeQr();setPortModal(false)}
+  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);closeModeModal();closeNotifyModal();setTrafficModal(false);closeQr();setPortModal(false)}
 });
 const NOTICE_KEY="hy2-aio-notice-dismissed-v3";
 const ERROR_KEY="hy2-aio-error-dismissed";
