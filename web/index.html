@@ -62,6 +62,7 @@ button,a,.dest-host{-webkit-tap-highlight-color:transparent}
 .icon-btn:hover{background:var(--surface-2);color:var(--text)}
 .ico{width:16px;height:16px;display:block;flex-shrink:0}
 .metric .label,.section-h h2{display:flex;align-items:center;gap:6px}
+[hidden]{display:none!important}
 .btn{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:inherit;
   padding:6px 11px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;line-height:1.3;font-size:14px}
 .btn:hover{background:var(--surface-2)}.btn:disabled{opacity:.55;cursor:wait}
@@ -102,7 +103,17 @@ button,a,.dest-host{-webkit-tap-highlight-color:transparent}
 .relay-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .relay-user-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:4px;padding:8px;margin-top:6px}
 .relay-user-list .check-row{margin-top:0}
-@media(max-width:640px){.relay-meta{flex-direction:column;gap:4px}}
+.relay-status.pending{color:var(--accent);border-color:var(--accent)}
+.relay-os-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.relay-os{display:flex;flex-direction:column;gap:4px;align-items:flex-start;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px;text-align:left;cursor:pointer;color:var(--text)}
+.relay-os:hover{border-color:var(--accent)}
+.relay-os strong{font-size:15px}
+.relay-os span{font-size:12.5px;color:var(--muted)}
+.relay-cmd{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
+.relay-cmd code{flex:1;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:8px;font-family:var(--mono);font-size:12.5px;word-break:break-all;white-space:pre-wrap;max-height:150px;overflow:auto}
+.relay-steps{margin:10px 0 0 18px;color:var(--muted);font-size:13px;line-height:1.7}
+.relay-steps code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:1px 4px;overflow-wrap:anywhere}
+@media(max-width:640px){.relay-meta{flex-direction:column;gap:4px}.relay-os-grid{grid-template-columns:1fr}}
 .pill{font-size:13px;padding:5px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
 .pill.ok{color:var(--accent)}.pill.bad{color:var(--bad)}.pill.off{color:var(--faint)}
 .table-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:auto}
@@ -635,7 +646,7 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         </div>
       </div>
       <div id="relayList" class="relay-list"></div>
-      <p class="hint" style="margin-top:10px">家里程序启动后会用 Token 上报 IPv6 和在线状态；这里会生成「🏠 名字」节点，并自动加入用户的 Clash 订阅。</p>
+      <p class="hint" style="margin-top:10px">点「添加中转代理」，选择中转电脑的系统，下载安装文件。程序跑起来后这里会显示在线，并在用户订阅里生成「🏠 名字」节点。</p>
     </section>
     <div class="footer">页面每 10 秒拉取一次 · 后端每 60 秒采集 · 操作后即时更新</div>
   </main>
@@ -774,18 +785,64 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
 <div id="relayModal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="relayTitle">
   <div class="modal">
     <h3 id="relayTitle">添加中转代理</h3>
-    <p class="hint">选择这个中转要加到哪些用户的 Clash 订阅里。不勾选 = 所有用户。</p>
-    <div class="limit-group">
-      <label for="relayNameInput">名称</label>
-      <input id="relayNameInput" class="input" type="text" maxlength="32" placeholder="例如 home">
+    <div id="relayStepInfo">
+      <p class="hint">选择这个中转要加到哪些用户的 Clash 订阅里。不勾选 = 所有用户。</p>
+      <div class="limit-group">
+        <label for="relayNameInput">名称</label>
+        <input id="relayNameInput" class="input" type="text" maxlength="32" placeholder="例如 home">
+      </div>
+      <div class="limit-group">
+        <label for="relayIPv6Input">固定 IPv6（可选）</label>
+        <input id="relayIPv6Input" class="input" type="text" placeholder="留空 = 自动检测">
+        <p class="hint">填家里固定不变的 IPv6（不要填临时地址）；留空则由代理机自动检测。改完需要重新生成安装文件。</p>
+      </div>
+      <div class="limit-group">
+        <label>分配给用户</label>
+        <div id="relayUserList" class="relay-user-list"></div>
+      </div>
     </div>
-    <div class="limit-group">
-      <label>分配给用户</label>
-      <div id="relayUserList" class="relay-user-list"></div>
+    <div id="relayStepOS" hidden>
+      <p class="hint">选择中转电脑（家里那台）的系统，生成对应的安装文件。</p>
+      <div class="relay-os-grid">
+        <button id="relayOsWindows" class="relay-os" type="button">
+          <strong>Windows</strong><span>下载一个 exe，双击运行</span>
+        </button>
+        <button id="relayOsLinux" class="relay-os" type="button">
+          <strong>Linux</strong><span>一条命令安装成系统服务</span>
+        </button>
+      </div>
+    </div>
+    <div id="relayStepDeploy" hidden>
+      <div id="relayDeployWindows" hidden>
+        <p class="hint">下载后拷到中转电脑，双击运行。第一次运行 Windows 会弹出防火墙提示，勾选「专用网络」并点「允许访问」。</p>
+        <button id="relayDownloadWin" class="btn primary" type="button">下载 Windows 安装文件</button>
+        <ol class="relay-steps">
+          <li>把下载的文件拷到中转电脑，双击运行。</li>
+          <li>防火墙提示点「允许访问」。如果没弹或点错了，用管理员 PowerShell 执行：<code>New-NetFirewallRule -DisplayName "HomeRelay" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow</code></li>
+          <li>路由器/光猫要允许 IPv6 入站 TCP 443（多数默认允许）。</li>
+          <li>回到本页面，状态会自动变成「在线」。</li>
+        </ol>
+      </div>
+      <div id="relayDeployLinux" hidden>
+        <p class="hint">把下面命令粘贴到中转机执行（需要 root）：</p>
+        <div class="relay-cmd">
+          <code id="relayLinuxCmd"></code>
+          <button id="relayCopyCmd" class="btn" type="button">复制</button>
+        </div>
+        <ol class="relay-steps">
+          <li>命令会自动下载安装文件、装成系统服务并启动。</li>
+          <li>开了防火墙要放行 443/tcp。ufw：<code>sudo ufw allow 443/tcp</code>；firewalld：<code>sudo firewall-cmd --permanent --add-port=443/tcp &amp;&amp; sudo firewall-cmd --reload</code></li>
+          <li>路由器/光猫同样要允许 IPv6 入站 TCP 443。</li>
+          <li>之后开机自动运行，日志用 <code>journalctl -u home-relay-&lt;名称&gt; -f</code> 查看。</li>
+        </ol>
+      </div>
+      <p id="relayDeployNote" class="hint" style="margin-top:10px"></p>
     </div>
     <div class="modal-actions">
       <button id="relayCancel" class="btn" type="button">取消</button>
-      <button id="relaySave" class="btn primary" type="button">保存</button>
+      <button id="relayBack" class="btn" type="button" hidden>上一步</button>
+      <button id="relayNext" class="btn primary" type="button">下一步</button>
+      <button id="relaySave" class="btn primary" type="button" hidden>保存</button>
     </div>
   </div>
 </div>
@@ -1136,20 +1193,26 @@ let userSort={key:"username",dir:1};
 let liveSort={key:"total",dir:-1};
 let siteSort={key:"total",dir:-1};
 
+function relayStatusInfo(relay){
+  if(relay.status==="pending"||!relay.last_seen)return{text:"等待接入",cls:"pending"};
+  if(relay.online)return{text:"在线",cls:"online"};
+  return{text:"离线",cls:"offline"};
+}
 function renderRelays(){
   const root=$("relayList");
   if(!root)return;
   clearNode(root);
   if(!relayList.length){
-    root.append(el("p",{className:"hint",text:"还没有中转。点右上角「添加中转代理」，把生成的 Token 填到家里程序。"}));
+    root.append(el("p",{className:"hint",text:"还没有中转。点右上角「添加中转代理」，选择 Windows 或 Linux，下载安装文件。"}));
     return;
   }
   relayList.forEach(relay=>{
+    const status=relayStatusInfo(relay);
     const card=el("div",{className:"relay-card"},
       el("div",{className:"relay-head"},
         el("div",{className:"relay-title"},
           el("span",{className:"relay-name",text:relay.name||"home"}),
-          el("span",{className:"relay-status "+(relay.online?"online":"offline"),text:relay.online?"在线":"离线"})
+          el("span",{className:"relay-status "+status.cls,text:status.text})
         ),
         el("span",{className:"hint",text:"最后上报："+(relay.last_seen?formatActive(relay.last_seen):"从未")})
       ),
@@ -1158,15 +1221,18 @@ function renderRelays(){
         el("span",{},"监听端口：",el("b",{text:String(relay.listen_port||"-")})),
         el("span",{},"目标：",el("b",{text:relay.target||"-"})),
         el("span",{},"连接数：",el("b",{text:String(relay.connections||0)})),
+        el("span",{},"固定 IPv6：",el("b",{text:relay.public_ipv6||"自动检测"})),
         el("span",{},"用户：",el("b",{text:(relay.users&&relay.users.length)?relay.users.join("、"):"全部用户"}))
       ),
       el("div",{className:"relay-actions"},
-        el("button",{className:"btn",type:"button",onclick:()=>copyRelayToken(relay)},"复制 Token"),
-        el("button",{className:"btn",type:"button",onclick:()=>openRelayModal(relay)},"修改用户"),
+        el("button",{className:"btn primary",type:"button",onclick:()=>openRelayDeploy(relay)},"部署"),
+        el("button",{className:"btn",type:"button",onclick:()=>openRelayModal(relay)},"设置"),
         el("button",{className:"btn bad",type:"button",onclick:()=>removeRelay(relay)},"删除")
       ),
       el("p",{className:"hint",style:{marginTop:"8px"}},
-        "Clash 订阅里会自动出现「"+relay.node_name+"」节点；家里 IP 变了，等下一次上报即可。")
+        status.cls==="pending"
+          ? "下载安装文件并在中转电脑上运行后，这里会自动变成在线。"
+          : "Clash 订阅里会出现「"+relay.node_name+"」节点；固定 IPv6 留空时地址变了会自动跟上，填了固定值则需改值后重新部署。")
     );
     root.append(card);
   });
@@ -1183,13 +1249,6 @@ async function loadRelays(){
     if(root&&!relayList.length)root.textContent="读取中转状态失败："+error.message;
   }
 }
-async function copyRelayToken(relay){
-  try{
-    const result=await apiPost("api/relay/token",{id:relay.id});
-    await copyText(result.token||"");
-    toast("Token 已复制");
-  }catch(error){toast("复制失败："+error.message)}
-}
 async function removeRelay(relay){
   if(!confirm("确认删除中转「"+(relay.name||"home")+"」？删除后订阅里不会再出现这个节点。"))return;
   try{
@@ -1198,52 +1257,169 @@ async function removeRelay(relay){
     await loadRelays();
   }catch(error){toast("删除失败："+error.message)}
 }
-$("relayAddBtn").onclick=()=>openRelayModal(null);
+
 let relayEditId="";
-function openRelayModal(relay){
-  relayEditId=relay?relay.id:"";
-  $("relayTitle").textContent=relay?"修改中转用户":"添加中转代理";
-  $("relayNameInput").value=relay?(relay.name||"home"):"home";
-  $("relayNameInput").disabled=!!relay;
+let relayFlow={mode:"add",step:1,relay:null,os:"",name:"home",users:[],busy:false};
+
+function renderRelayUserList(selected){
   const root=$("relayUserList");
   clearNode(root);
-  const selected=new Set(relay&&Array.isArray(relay.users)?relay.users:[]);
+  const set=new Set(selected||[]);
   if(!userList.length){
     root.append(el("p",{className:"hint",text:"用户列表还没加载，请稍后再试。"}));
-  }else{
-    userList.forEach(user=>{
-      const checkbox=el("input",{type:"checkbox",value:user.username});
-      checkbox.checked=selected.has(user.username);
-      root.append(el("label",{className:"check-row"},checkbox,el("span",{text:user.username+(user.disabled?"（已禁用）":"")})));
-    });
+    return;
   }
-  $("relayModal").classList.add("open");
-  setTimeout(()=>$("relayNameInput").focus(),50);
+  userList.forEach(user=>{
+    const checkbox=el("input",{type:"checkbox",value:user.username});
+    checkbox.checked=set.has(user.username);
+    root.append(el("label",{className:"check-row"},checkbox,el("span",{text:user.username+(user.disabled?"（已禁用）":"")})));
+  });
 }
+
+function showRelayStep(step){
+  relayFlow.step=step;
+  $("relayStepInfo").hidden=step!==1;
+  $("relayStepOS").hidden=step!==2;
+  $("relayStepDeploy").hidden=step!==3;
+  const mode=relayFlow.mode;
+  $("relayNext").hidden=!(step===1&&mode==="add");
+  $("relaySave").hidden=!(step===1&&mode==="edit");
+  $("relayBack").hidden=step===1||(step===2&&mode==="deploy")||(step===3&&mode==="add");
+  $("relayCancel").textContent=step===3?"关闭":"取消";
+}
+
+function resetRelayFlow(mode,relay){
+  relayEditId=mode==="edit"&&relay?relay.id:"";
+  relayFlow={mode,step:1,relay:relay||null,os:"",name:relay?(relay.name||"home"):"home",users:[],busy:false};
+  $("relayTitle").textContent=mode==="edit"?"设置中转":(mode==="deploy"?"部署中转":"添加中转代理");
+  $("relayNameInput").value=relayFlow.name;
+  $("relayNameInput").disabled=mode!=="add";
+  $("relayIPv6Input").value=relay?(relay.public_ipv6||""):"";
+  $("relayIPv6Input").disabled=mode==="deploy";
+  renderRelayUserList(relay&&Array.isArray(relay.users)?relay.users:[]);
+  $("relayDeployWindows").hidden=true;
+  $("relayDeployLinux").hidden=true;
+  $("relayDeployNote").textContent="";
+  $("relayLinuxCmd").textContent="";
+  showRelayStep(mode==="deploy"?2:1);
+  $("relayModal").classList.add("open");
+  if(mode==="add")setTimeout(()=>$("relayNameInput").focus(),50);
+}
+
+function openRelayModal(relay){resetRelayFlow(relay?"edit":"add",relay);}
+function openRelayDeploy(relay){resetRelayFlow("deploy",relay);}
+
 function closeRelayModal(){
   $("relayModal").classList.remove("open");
   relayEditId="";
+  relayFlow.relay=null;
 }
-async function saveRelay(){
-  const name=String($("relayNameInput").value||"").trim()||"home";
-  const users=[...$("relayUserList").querySelectorAll("input[type=checkbox]:checked")].map(node=>node.value);
+
+function readRelayName(){
+  return (String($("relayNameInput").value||"").trim()||"home").slice(0,32);
+}
+function readRelayUsers(){
+  return [...$("relayUserList").querySelectorAll("input[type=checkbox]:checked")].map(node=>node.value);
+}
+function readRelayIPv6(){
+  return String($("relayIPv6Input").value||"").trim();
+}
+
+function relayNext(){
+  if(relayFlow.step!==1)return;
+  relayFlow.name=readRelayName();
+  relayFlow.users=readRelayUsers();
+  showRelayStep(2);
+}
+function relayBack(){
+  if(relayFlow.step===3)showRelayStep(2);
+  else if(relayFlow.step===2&&relayFlow.mode==="add")showRelayStep(1);
+}
+
+async function chooseRelayOS(os){
+  if(relayFlow.busy)return;
+  relayFlow.busy=true;
+  relayFlow.os=os;
   try{
-    if(relayEditId){
-      await apiPost("api/relay/users",{id:relayEditId,users});
-      toast("用户分配已更新");
-    }else{
-      const result=await apiPost("api/relay/add",{name,users});
-      const relay=result.relay||{};
-      await copyText(relay.token||"");
-      const config=relay.agent_config?JSON.stringify(relay.agent_config,null,2):"";
-      alert("中转已添加。\n\nToken（已复制）：\n"+(relay.token||"")+"\n\n家里程序配置：\n"+config+"\n\n命令行参数：\n"+(relay.cli||""));
+    if(!relayFlow.relay){
+      const result=await apiPost("api/relay/add",{name:relayFlow.name,users:relayFlow.users,public_ipv6:readRelayIPv6()});
+      relayFlow.relay=result.relay||{};
+      await loadRelays();
     }
+    showRelayStep(3);
+    await renderRelayDeploy();
+  }catch(error){
+    toast("创建中转失败："+error.message);
+  }finally{
+    relayFlow.busy=false;
+  }
+}
+
+async function renderRelayDeploy(){
+  const relay=relayFlow.relay||{};
+  const os=relayFlow.os;
+  $("relayDeployWindows").hidden=os!=="windows";
+  $("relayDeployLinux").hidden=os!=="linux";
+  const pinnedDiff=relay.public_ipv6&&relay.ipv6&&relay.public_ipv6!==relay.ipv6;
+  $("relayDeployNote").textContent=pinnedDiff
+    ?"固定 IPv6 与最近上报的不一致：重新安装后才会生效。"
+    :((relay.status==="pending"||!relay.last_seen)
+      ?"部署后回到本页面，状态会自动变成「在线」。"
+      :"");
+  if(os!=="linux")return;
+  const target=$("relayLinuxCmd");
+  target.textContent="正在生成安装命令…";
+  target.dataset.cmd="";
+  try{
+    const data=await apiPost("api/relay/download-ticket",{id:relay.id,os:"linux"});
+    const filename=data.filename||"home-relay";
+    const command="curl -fsSL '"+data.url+"' -o "+filename+" && chmod +x "+filename+" && sudo ./"+filename+" install";
+    target.textContent=command;
+    target.dataset.cmd=command;
+  }catch(error){
+    target.textContent="生成失败："+error.message;
+  }
+}
+
+async function downloadRelayWindows(){
+  const relay=relayFlow.relay;
+  if(!relay)return;
+  try{
+    const data=await apiPost("api/relay/download-ticket",{id:relay.id,os:"windows"});
+    window.location.href=data.url;
+  }catch(error){toast("下载失败："+error.message)}
+}
+
+async function copyRelayInstallCmd(){
+  const command=$("relayLinuxCmd").dataset.cmd||"";
+  if(!command)return;
+  try{
+    await copyText(command);
+    toast("命令已复制");
+  }catch(error){toast("复制失败："+error.message)}
+}
+
+async function saveRelay(){
+  if(!relayEditId)return;
+  const users=readRelayUsers();
+  try{
+    await apiPost("api/relay/settings",{id:relayEditId,public_ipv6:readRelayIPv6()});
+    await apiPost("api/relay/users",{id:relayEditId,users});
+    toast("已保存");
     closeRelayModal();
     await loadRelays();
   }catch(error){toast("保存失败："+error.message)}
 }
-$("relayCancel").onclick=closeRelayModal;
+
+$("relayAddBtn").onclick=()=>openRelayModal(null);
+$("relayNext").onclick=relayNext;
+$("relayBack").onclick=relayBack;
 $("relaySave").onclick=saveRelay;
+$("relayOsWindows").onclick=()=>chooseRelayOS("windows");
+$("relayOsLinux").onclick=()=>chooseRelayOS("linux");
+$("relayDownloadWin").onclick=downloadRelayWindows;
+$("relayCopyCmd").onclick=copyRelayInstallCmd;
+$("relayCancel").onclick=closeRelayModal;
 $("relayModal").addEventListener("click",event=>{if(event.target===$("relayModal"))closeRelayModal()});
 
 function toast(message){

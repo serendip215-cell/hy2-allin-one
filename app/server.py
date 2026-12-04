@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -12,6 +13,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -72,6 +74,16 @@ SUB_CLIENTS_FILE = STATE_DIR / "sub-clients.json"
 NOTIFY_FILE = STATE_DIR / "notify.json"
 APPLY_ERROR_FILE = STATE_DIR / "apply-error.txt"
 BACKUP_DIR = STATE_DIR / "backups"
+# Single-file installer assets are stored outside the code directory so they
+# survive panel upgrades. /var/lib/hy2-aio is writable by hy2-aio.service.
+RELAY_ASSETS_DIR = Path(os.environ.get("RELAY_ASSETS_DIR", str(STATE_DIR / "relay")))
+RELAY_ASSET_FILES = {
+    "windows": "home-relay-windows-amd64.exe",
+    "linux": "home-relay-linux-amd64",
+}
+RELAY_EMBED_HEADER = b"HOMERELAY-CFG-V1"
+RELAY_EMBED_FOOTER = b"EOF-HOMERELAY-CFG"
+RELAY_DOWNLOAD_TTL = 15 * 60
 BACKUP_ROOT = Path("/")
 BACKUP_REQUIRED_MEMBERS = (
     "etc/hy2-aio/config.env",
@@ -437,6 +449,13 @@ def relay_is_online(relay: dict[str, Any]) -> bool:
     return (datetime.now(timezone.utc) - seen).total_seconds() <= RELAY_ONLINE_WINDOW
 
 
+def relay_status(relay: dict[str, Any]) -> str:
+    """pending = never reported yet, online = heartbeat within window."""
+    if not str(relay.get("last_seen") or "").strip():
+        return "pending"
+    return "online" if relay_is_online(relay) else "offline"
+
+
 def relay_node_name(relay: dict[str, Any]) -> str:
     name = str(relay.get("name") or "HomeRelay").strip() or "HomeRelay"
     return "🏠 " + name
@@ -475,6 +494,7 @@ def relay_public(relay: dict[str, Any]) -> dict[str, Any]:
         "id": relay.get("id"),
         "name": relay.get("name"),
         "online": relay_is_online(relay),
+        "status": relay_status(relay),
         "ipv6": relay.get("ipv6") or "",
         "listen_port": relay.get("listen_port") or 0,
         "target": relay.get("target") or "",
@@ -483,28 +503,50 @@ def relay_public(relay: dict[str, Any]) -> dict[str, Any]:
         "connections": relay.get("connections") or 0,
         "node_name": relay_node_name(relay),
         "users": relay_users(relay),
+        "public_ipv6": str(relay.get("public_ipv6") or ""),
     }
 
 
-def relay_node_yaml(relay: dict[str, Any], env: dict[str, str], info: Optional[dict[str, Any]]) -> str:
+def relay_node_params(
+    relay: dict[str, Any], env: dict[str, str], info: Optional[dict[str, Any]]
+) -> Optional[dict[str, Any]]:
+    """Validate a relay and return the VLESS+Reality parameters for its node.
+
+    Shared by the Clash YAML block and the v2ray URI link so both formats can
+    never drift apart. Callers check online state and user assignment.
+    """
     payload = info if isinstance(info, dict) else {}
     vless_id = str(payload.get("vless_id") or "").strip()
     public_key = str(env.get("REALITY_PUBLIC_KEY") or "").strip()
     short_id = str(env.get("REALITY_SHORT_ID") or "").strip()
     server = str(relay.get("ipv6") or "").strip()
     if not (vless_id and public_key and short_id and server):
-        return ""
+        return None
     try:
         ip = ipaddress.ip_address(server)
     except ValueError:
-        return ""
+        return None
     if ip.version != 6 or ip.is_link_local or ip.is_loopback or ip.is_unspecified:
-        return ""
+        return None
     try:
         port = int(relay.get("listen_port") or 0)
     except (TypeError, ValueError):
-        return ""
+        return None
     if port <= 0 or port > 65535:
+        return None
+    return {
+        "vless_id": vless_id,
+        "public_key": public_key,
+        "short_id": short_id,
+        "server": server,
+        "port": port,
+        "servername": reality_server_name(env),
+    }
+
+
+def relay_node_yaml(relay: dict[str, Any], env: dict[str, str], info: Optional[dict[str, Any]]) -> str:
+    params = relay_node_params(relay, env, info)
+    if params is None:
         return ""
 
     def q(value: Any) -> str:
@@ -513,19 +555,47 @@ def relay_node_yaml(relay: dict[str, Any], env: dict[str, str], info: Optional[d
     return (
         f"  - name: {q(relay_node_name(relay))}\n"
         "    type: vless\n"
-        f"    server: {q(server)}\n"
-        f"    port: {port}\n"
-        f"    uuid: {q(vless_id)}\n"
+        f"    server: {q(params['server'])}\n"
+        f"    port: {params['port']}\n"
+        f"    uuid: {q(params['vless_id'])}\n"
         "    network: tcp\n"
         "    tls: true\n"
         "    udp: true\n"
         "    flow: xtls-rprx-vision\n"
-        f"    servername: {q(reality_server_name(env))}\n"
+        f"    servername: {q(params['servername'])}\n"
         "    client-fingerprint: chrome\n"
         "    reality-opts:\n"
-        f"      public-key: {q(public_key)}\n"
-        f"      short-id: {q(short_id)}\n"
+        f"      public-key: {q(params['public_key'])}\n"
+        f"      short-id: {q(params['short_id'])}\n"
     )
+
+
+def relay_vless_link(relay: dict[str, Any], env: dict[str, str], info: Optional[dict[str, Any]]) -> str:
+    """The same relay node as a vless:// URI, for v2ray-family clients.
+
+    Shadowrocket / v2rayN / NekoBox consume the base64 URI list, which has no
+    YAML groups; appending this link is the only way they see the relay.
+    """
+    params = relay_node_params(relay, env, info)
+    if params is None:
+        return ""
+    query = urllib.parse.urlencode(
+        {
+            "encryption": "none",
+            "flow": "xtls-rprx-vision",
+            "security": "reality",
+            "sni": params["servername"],
+            "fp": "chrome",
+            "pbk": params["public_key"],
+            "sid": params["short_id"],
+            "type": "tcp",
+        }
+    )
+    host = params["server"]
+    if ":" in host:
+        host = f"[{host}]"
+    name = urllib.parse.quote(relay_node_name(relay), safe="")
+    return f"vless://{params['vless_id']}@{host}:{params['port']}?{query}#{name}"
 
 
 def inject_relay_nodes(
@@ -584,6 +654,35 @@ def inject_relay_nodes(
     return text.encode("utf-8")
 
 
+def inject_relay_links(
+    body: bytes,
+    env: dict[str, str],
+    info: Optional[dict[str, Any]],
+    username: str,
+) -> bytes:
+    """Append one vless:// link per online relay to a v2ray subscription.
+
+    The v2ray format is a base64-encoded list of URIs, so there is no YAML to
+    edit. The relay keeps the VPS credential and only changes server/port,
+    exactly like the Clash node.
+    """
+    links: list[str] = []
+    for relay in load_relays():
+        if not (relay_is_online(relay) and relay_applies_to_user(relay, username)):
+            continue
+        link = relay_vless_link(relay, env, info)
+        if link:
+            links.append(link)
+    if not links:
+        return body
+    try:
+        text = base64.b64decode(body, validate=True).decode("utf-8")
+    except Exception:
+        return body
+    text = text.rstrip("\n") + "\n" + "\n".join(links) + "\n"
+    return base64.b64encode(text.encode("utf-8"))
+
+
 def relay_by_token(token: str) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
     token = str(token or "").strip()
     relays = load_relays()
@@ -595,12 +694,93 @@ def relay_by_token(token: str) -> tuple[list[dict[str, Any]], Optional[dict[str,
     return relays, None
 
 
+def normalize_relay_public_ipv6(value: Any) -> str:
+    """Validate the optional pinned relay IPv6. Empty means auto-detect."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError as error:
+        raise ValueError("固定 IPv6 地址无效") from error
+    if ip.version != 6 or ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+        raise ValueError("固定 IPv6 必须是可用的全局 IPv6 地址")
+    return str(ip)
+
+
 def relay_agent_config(env: dict[str, str], relay: dict[str, Any]) -> dict[str, str]:
     return {
         "panel_url": public_base_url(env),
         "relay_token": str(relay.get("token") or ""),
         "relay_name": str(relay.get("name") or ""),
     }
+
+
+def relay_safe_name(relay: dict[str, Any]) -> str:
+    """Filename-safe relay name, used for the download and service name."""
+    raw = str(relay.get("name") or "home")
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", raw).strip("-")
+    return safe or "home"
+
+
+def relay_installer_config(env: dict[str, str], relay: dict[str, Any]) -> dict[str, Any]:
+    """The full config baked into a single-file installer.
+
+    Everything the relay needs is decided here, on the panel, so the relay
+    machine receives exactly one file and no editable config.
+    """
+    port = xray_port(env)
+    target = f"{str(env.get('PUBLIC_IP') or '').strip()}:{port}"
+    return {
+        "listen": ":443",
+        "target": target,
+        "allow_cidrs": [],
+        "log_level": "info",
+        "log_file": "",
+        "dial_timeout": "10s",
+        "idle_timeout": "0s",
+        "max_connections": 0,
+        "panel_url": public_base_url(env),
+        "relay_token": str(relay.get("token") or ""),
+        "relay_name": str(relay.get("name") or "home"),
+        "public_ipv6": str(relay.get("public_ipv6") or ""),
+        "report_interval": "30s",
+    }
+
+
+def build_relay_installer(os_name: str, config: dict[str, Any]) -> bytes:
+    """Append the embedded config block to a clean agent binary.
+
+    Layout: [base][HEADER][JSON][uint32 LE length][FOOTER]
+    Must stay in sync with the Go agent's embedded.go.
+    """
+    filename = RELAY_ASSET_FILES.get(os_name)
+    if not filename:
+        raise ValueError("不支持的系统")
+    base_path = RELAY_ASSETS_DIR / filename
+    if not base_path.is_file():
+        raise FileNotFoundError(f"服务器缺少安装文件 {filename}")
+    base = base_path.read_bytes()
+    if base.endswith(RELAY_EMBED_FOOTER):
+        raise ValueError("安装文件异常：基础文件已包含内置配置")
+    payload = json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if not payload or len(payload) > 65535:
+        raise ValueError("配置内容无效")
+    return base + RELAY_EMBED_HEADER + payload + struct.pack("<I", len(payload)) + RELAY_EMBED_FOOTER
+
+
+def relay_download_signature(env: dict[str, str], relay_id: str, os_name: str, expires: int) -> str:
+    key = str(env.get("API_SECRET") or "hy2-aio-relay-download").encode("utf-8")
+    message = f"relay-download|{relay_id}|{os_name}|{expires}".encode("utf-8")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def relay_download_url(env: dict[str, str], relay: dict[str, Any], os_name: str) -> str:
+    relay_id = str(relay.get("id") or "")
+    expires = int(time.time()) + RELAY_DOWNLOAD_TTL
+    signature = relay_download_signature(env, relay_id, os_name, expires)
+    query = urllib.parse.urlencode({"os": os_name, "exp": expires, "sig": signature})
+    return f"{public_base_url(env)}/s/relay/download/{urllib.parse.quote(relay_id, safe='')}?{query}"
 
 
 def net_counters(iface: str) -> tuple[int, int]:
@@ -3871,6 +4051,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def send_binary_download(self, body: bytes, filename: str) -> None:
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+
     def send_subscription(self, token: str) -> None:
         if not self.require_rate_limit("subscription", "RATE_LIMIT_SUBSCRIPTION", 30):
             return
@@ -3978,6 +4172,11 @@ class Handler(BaseHTTPRequestHandler):
                     body = inject_relay_nodes(body, env, info, username)
                 except Exception as error:
                     print(f"[hy2-aio] relay node inject failed: {error}", flush=True)
+            elif fmt == "v2ray":
+                try:
+                    body = inject_relay_links(body, env, info, username)
+                except Exception as error:
+                    print(f"[hy2-aio] relay link inject failed: {error}", flush=True)
             try:
                 record_subscription_client(username, ua, req_ip, headers=self.headers, status="ok")
             except Exception:
@@ -4060,6 +4259,9 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {"ok": True, "relays": [relay_public(relay) for relay in load_relays()]},
             )
+            return
+        if path.startswith("/s/relay/download/"):
+            self.handle_relay_download(path)
             return
         if path.startswith("/rules/"):
             self.send_ruleset(path[7:].strip("/"))
@@ -4252,6 +4454,11 @@ class Handler(BaseHTTPRequestHandler):
         payload = self.read_body()
         name = str(payload.get("name") or "home").strip()[:32] or "home"
         users = normalize_relay_users(payload.get("users"), set(load_users()))
+        try:
+            public_ipv6 = normalize_relay_public_ipv6(payload.get("public_ipv6"))
+        except ValueError as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
+            return
         relays = load_relays()
         relay = {
             "id": "r_" + secrets.token_hex(4),
@@ -4265,6 +4472,7 @@ class Handler(BaseHTTPRequestHandler):
             "version": "",
             "connections": 0,
             "users": users,
+            "public_ipv6": public_ipv6,
         }
         relays.append(relay)
         save_relays(relays)
@@ -4321,6 +4529,88 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send_json(404, {"ok": False, "error": "中转不存在"})
 
+    def handle_relay_settings(self) -> None:
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        if not relay_id:
+            self.send_json(400, {"ok": False, "error": "缺少 id"})
+            return
+        try:
+            public_ipv6 = normalize_relay_public_ipv6(payload.get("public_ipv6"))
+        except ValueError as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
+            return
+        relays = load_relays()
+        for relay in relays:
+            if str(relay.get("id")) == relay_id:
+                relay["public_ipv6"] = public_ipv6
+                save_relays(relays)
+                self.send_json(200, {"ok": True, "relay": relay_public(relay)})
+                return
+        self.send_json(404, {"ok": False, "error": "中转不存在"})
+
+    def handle_relay_download_ticket(self) -> None:
+        """Create a short-lived, signed download URL for a relay installer."""
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        os_name = str(payload.get("os") or "windows").strip().lower()
+        if os_name not in RELAY_ASSET_FILES:
+            self.send_json(400, {"ok": False, "error": "不支持的系统"})
+            return
+        relay = next((item for item in load_relays() if str(item.get("id")) == relay_id), None)
+        if relay is None:
+            self.send_json(404, {"ok": False, "error": "中转不存在"})
+            return
+        env = load_env()
+        filename = f"home-relay-{relay_safe_name(relay)}" + (".exe" if os_name == "windows" else "")
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "url": relay_download_url(env, relay, os_name),
+                "filename": filename,
+            },
+        )
+
+    def handle_relay_download(self, path: str) -> None:
+        """Public download endpoint authenticated by a short-lived signature."""
+        relay_id = path[len("/s/relay/download/"):].strip("/")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        os_name = (query.get("os") or [""])[0].strip().lower()
+        signature = (query.get("sig") or [""])[0].strip()
+        try:
+            expires = int((query.get("exp") or [""])[0])
+        except ValueError:
+            self.send_json(400, {"ok": False, "error": "下载参数无效"})
+            return
+        if not relay_id or os_name not in RELAY_ASSET_FILES:
+            self.send_json(404, {"ok": False, "error": "下载参数无效"})
+            return
+        if expires < int(time.time()):
+            self.send_json(403, {"ok": False, "error": "下载链接已过期，请回面板重新生成"})
+            return
+        env = load_env()
+        expected = relay_download_signature(env, relay_id, os_name, expires)
+        if not hmac.compare_digest(expected, signature):
+            self.send_json(403, {"ok": False, "error": "下载链接无效"})
+            return
+        relay = next((item for item in load_relays() if str(item.get("id")) == relay_id), None)
+        if relay is None:
+            self.send_json(404, {"ok": False, "error": "中转不存在"})
+            return
+        if not self.require_rate_limit("relay-download", "RATE_LIMIT_RELAY_DOWNLOAD", 60):
+            return
+        try:
+            body = build_relay_installer(os_name, relay_installer_config(env, relay))
+        except FileNotFoundError as error:
+            self.send_json(503, {"ok": False, "error": str(error)})
+            return
+        except ValueError as error:
+            self.send_json(500, {"ok": False, "error": str(error)})
+            return
+        filename = f"home-relay-{relay_safe_name(relay)}" + (".exe" if os_name == "windows" else "")
+        self.send_binary_download(body, filename)
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/s/relay/heartbeat":
@@ -4351,6 +4641,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/relay/users":
             self.handle_relay_users()
+            return
+        if path == "/relay/download-ticket":
+            self.handle_relay_download_ticket()
+            return
+        if path == "/relay/settings":
+            self.handle_relay_settings()
             return
         try:
             if path == "/hy2/off":
