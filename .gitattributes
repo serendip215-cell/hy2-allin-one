@@ -10,3 +10,5 @@ SHA256SUMS text eol=lf
 *.png binary
 *.jpg binary
 *.ico binary
+# HomeRelay 安装包是编译后的二进制，禁止任何换行/文本转换
+assets/relay/* binary

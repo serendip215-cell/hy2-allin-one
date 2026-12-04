@@ -102,6 +102,8 @@ HY2_REPO_REF=latest hy2 upgrade && hy2 restart
 
 ## 使用方法
 
+> 想把家里的 IPv6 作为中转、对学校/公司隐藏 VPS IP：见 [中转代理部署教程](docs/relay-deploy.md)。
+
 ### 交互菜单
 
 ```bash

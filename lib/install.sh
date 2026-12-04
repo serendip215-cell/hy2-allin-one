@@ -471,3 +471,25 @@ net.core.wmem_max=16777216
 EOF
   /usr/sbin/sysctl --system >/dev/null 2>&1 || true
 }
+
+# 把 HomeRelay 的原始程序安装到面板读取的位置。
+#
+# 面板生成中转安装包时，会读取 /var/lib/hy2-aio/relay/ 下的干净二进制，
+# 把该中转的配置追加到文件尾部。旧版本没有这两个文件，面板会报
+# 「服务器缺少安装文件」；这里在安装/升级时自动补齐。
+install_relay_assets() {
+  local src="${1:-${SCRIPT_DIR:-/usr/local/lib/hy2-aio/modules}}"
+  local relay_dir="/var/lib/hy2-aio/relay"
+  local win_src="${src}/assets/relay/home-relay-windows-amd64.exe"
+  local linux_src="${src}/assets/relay/home-relay-linux-amd64"
+
+  if [ ! -f "$win_src" ] || [ ! -f "$linux_src" ]; then
+    warn "未找到中转安装文件，跳过（面板中转功能将无法生成安装包）"
+    return 0
+  fi
+
+  install -d -o root -g hy2-aio -m 0750 "$relay_dir"
+  install -o root -g hy2-aio -m 0640 "$win_src" "${relay_dir}/home-relay-windows-amd64.exe"
+  install -o root -g hy2-aio -m 0640 "$linux_src" "${relay_dir}/home-relay-linux-amd64"
+  log "已安装中转程序：${relay_dir}"
+}

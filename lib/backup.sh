@@ -373,6 +373,7 @@ PY
     mkdir -p "$modules_dir/app"
     cp -a "${src}/app/." "$modules_dir/app/"
   fi
+  install_relay_assets "$modules_dir"
   install_hy2_cli "${modules_dir}/bin/hy2.sh"
 
   systemctl daemon-reload

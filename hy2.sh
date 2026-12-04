@@ -180,7 +180,7 @@ pin_github_raw_to_commit() {
 # 下载远程模块（先拉 SHA256SUMS，再逐文件校验）
 fetch_modules() {
   local target_dir="$1"
-  mkdir -p "$target_dir/lib" "$target_dir/bin" "$target_dir/web" "$target_dir/app"
+  mkdir -p "$target_dir/lib" "$target_dir/bin" "$target_dir/web" "$target_dir/app" "$target_dir/assets/relay"
   local files=(
     "lib/core.sh"
     "lib/install.sh"
@@ -204,6 +204,8 @@ fetch_modules() {
     "app/server.py"
     "app/rebuild_config.py"
     "app/rebuild_xray.py"
+    "assets/relay/home-relay-linux-amd64"
+    "assets/relay/home-relay-windows-amd64.exe"
   )
   # 面板字体与客户端图标（二进制，不进 SHA256SUMS——那份清单只登记 shell 模块）。
   # 单独下载，逐个校验后落到模块目录的 assets/，由 panel.sh 复制到 WEB_DIR。
@@ -235,6 +237,8 @@ fetch_modules() {
     _bootstrap_curl "${REPO_URL}/${f}?nocache=$(date +%s)" -o "$tmp" || { rm -f "$tmp" "$sums"; _bootstrap_die "下载失败：$f"; }
     case "$f" in
       *.html) head -1 "$tmp" | grep -qiE '^<!doctype html|^<html' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
+      *.exe)  head -c2 "$tmp" | grep -q '^MZ' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
+      *home-relay-linux-amd64) head -c4 "$tmp" | grep -q 'ELF' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
       *)      head -1 "$tmp" | grep -qE '^#!|^#' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
     esac
     [ -s "$tmp" ] || { rm -f "$tmp" "$sums"; _bootstrap_die "模块为空：$f"; }
@@ -689,6 +693,8 @@ EOF
     mkdir -p "$modules_dir/app"
     cp -a "${SCRIPT_DIR}/app/." "$modules_dir/app/"
   fi
+
+  install_relay_assets "$modules_dir"
 
   # 先装 CLI：后面服务启动失败时 hy2 仍可用（同 repair 的顺序约定）
   install_hy2_cli "${modules_dir}/bin/hy2.sh"
