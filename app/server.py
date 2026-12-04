@@ -63,6 +63,7 @@ except ImportError:  # pragma: no cover - production is Linux; keeps local Windo
 ENV_FILE = Path("/etc/hy2-aio/config.env")
 USERS_FILE = Path("/etc/hy2-aio/users.json")
 USER_MUTATION_LOCK = Path("/etc/hy2-aio/.users.lock")
+RELAYS_FILE = Path("/etc/hy2-aio/relays.json")
 MODE_FILE = Path("/etc/hy2-aio/client-mode.json")
 HYSTERIA_CONFIG = Path("/etc/hysteria/config.yaml")
 STATE_DIR = Path("/var/lib/hy2-aio")
@@ -394,6 +395,212 @@ def current_month() -> str:
 
 def iso_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+RELAY_ONLINE_WINDOW = 90.0
+
+
+def parse_iso_time(raw: str) -> Optional[datetime]:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def load_relays() -> list[dict[str, Any]]:
+    data = read_json(RELAYS_FILE, {})
+    relays = data.get("relays") if isinstance(data, dict) else data
+    if not isinstance(relays, list):
+        return []
+    return [item for item in relays if isinstance(item, dict)]
+
+
+def save_relays(relays: list[dict[str, Any]]) -> None:
+    atomic_json(RELAYS_FILE, {"relays": relays})
+    try:
+        os.chmod(RELAYS_FILE, 0o640)
+    except OSError:
+        pass
+
+
+def relay_is_online(relay: dict[str, Any]) -> bool:
+    seen = parse_iso_time(str(relay.get("last_seen") or ""))
+    if seen is None:
+        return False
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - seen).total_seconds() <= RELAY_ONLINE_WINDOW
+
+
+def relay_node_name(relay: dict[str, Any]) -> str:
+    name = str(relay.get("name") or "HomeRelay").strip() or "HomeRelay"
+    return "🏠 " + name
+
+
+def relay_users(relay: dict[str, Any]) -> list[str]:
+    raw = relay.get("users")
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        name = str(item).strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def relay_applies_to_user(relay: dict[str, Any], username: str) -> bool:
+    users = relay_users(relay)
+    return not users or str(username) in users
+
+
+def normalize_relay_users(value: Any, known_users: set[str]) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        name = str(item).strip()
+        if name and name in known_users and name not in out:
+            out.append(name)
+    return out
+
+
+def relay_public(relay: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": relay.get("id"),
+        "name": relay.get("name"),
+        "online": relay_is_online(relay),
+        "ipv6": relay.get("ipv6") or "",
+        "listen_port": relay.get("listen_port") or 0,
+        "target": relay.get("target") or "",
+        "last_seen": relay.get("last_seen") or "",
+        "version": relay.get("version") or "",
+        "connections": relay.get("connections") or 0,
+        "node_name": relay_node_name(relay),
+        "users": relay_users(relay),
+    }
+
+
+def relay_node_yaml(relay: dict[str, Any], env: dict[str, str], info: Optional[dict[str, Any]]) -> str:
+    payload = info if isinstance(info, dict) else {}
+    vless_id = str(payload.get("vless_id") or "").strip()
+    public_key = str(env.get("REALITY_PUBLIC_KEY") or "").strip()
+    short_id = str(env.get("REALITY_SHORT_ID") or "").strip()
+    server = str(relay.get("ipv6") or "").strip()
+    if not (vless_id and public_key and short_id and server):
+        return ""
+    try:
+        ip = ipaddress.ip_address(server)
+    except ValueError:
+        return ""
+    if ip.version != 6 or ip.is_link_local or ip.is_loopback or ip.is_unspecified:
+        return ""
+    try:
+        port = int(relay.get("listen_port") or 0)
+    except (TypeError, ValueError):
+        return ""
+    if port <= 0 or port > 65535:
+        return ""
+
+    def q(value: Any) -> str:
+        return json.dumps(str(value), ensure_ascii=False)
+
+    return (
+        f"  - name: {q(relay_node_name(relay))}\n"
+        "    type: vless\n"
+        f"    server: {q(server)}\n"
+        f"    port: {port}\n"
+        f"    uuid: {q(vless_id)}\n"
+        "    network: tcp\n"
+        "    tls: true\n"
+        "    udp: true\n"
+        "    flow: xtls-rprx-vision\n"
+        f"    servername: {q(reality_server_name(env))}\n"
+        "    client-fingerprint: chrome\n"
+        "    reality-opts:\n"
+        f"      public-key: {q(public_key)}\n"
+        f"      short-id: {q(short_id)}\n"
+    )
+
+
+def inject_relay_nodes(
+    body: bytes,
+    env: dict[str, str],
+    info: Optional[dict[str, Any]],
+    username: str,
+) -> bytes:
+    """Add one VLESS node per online relay to a Clash subscription.
+
+    A relay with an empty users list applies to everyone; otherwise only the
+    listed usernames get the extra node. The relay is a transparent TCP
+    forwarder, so the node keeps the VPS credential and only changes
+    server/port. This is a text-level insertion (not a full YAML re-serializer)
+    so the rest of the generated profile stays byte-for-byte untouched.
+    """
+    relays = [
+        relay
+        for relay in load_relays()
+        if relay_is_online(relay) and relay_applies_to_user(relay, username)
+    ]
+    if not relays:
+        return body
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body
+
+    blocks: list[str] = []
+    names: list[str] = []
+    for relay in relays:
+        block = relay_node_yaml(relay, env, info)
+        if not block:
+            continue
+        blocks.append(block)
+        names.append(relay_node_name(relay))
+    if not blocks:
+        return body
+
+    marker = "\nproxies:\n"
+    index = text.find(marker)
+    if index < 0:
+        return body
+    index += len(marker)
+    text = text[:index] + "".join(blocks) + text[index:]
+
+    group_marker = "\n    proxies:\n"
+    index = text.find(group_marker)
+    if index < 0:
+        return body
+    index += len(group_marker)
+    entries = "".join(
+        f"      - {json.dumps(name, ensure_ascii=False)}\n" for name in names
+    )
+    text = text[:index] + entries + text[index:]
+    return text.encode("utf-8")
+
+
+def relay_by_token(token: str) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
+    token = str(token or "").strip()
+    relays = load_relays()
+    if not token:
+        return relays, None
+    for relay in relays:
+        if hmac.compare_digest(str(relay.get("token") or ""), token):
+            return relays, relay
+    return relays, None
+
+
+def relay_agent_config(env: dict[str, str], relay: dict[str, Any]) -> dict[str, str]:
+    return {
+        "panel_url": public_base_url(env),
+        "relay_token": str(relay.get("token") or ""),
+        "relay_name": str(relay.get("name") or ""),
+    }
 
 
 def net_counters(iface: str) -> tuple[int, int]:
@@ -3766,6 +3973,11 @@ class Handler(BaseHTTPRequestHandler):
             body, content_type = subscription_body(
                 fmt, env, username, str(info["password"]), info, user_agent=ua, sbver=sbver
             )
+            if fmt == "clash":
+                try:
+                    body = inject_relay_nodes(body, env, info, username)
+                except Exception as error:
+                    print(f"[hy2-aio] relay node inject failed: {error}", flush=True)
             try:
                 record_subscription_client(username, ua, req_ip, headers=self.headers, status="ok")
             except Exception:
@@ -3840,6 +4052,14 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/health":
             self.send_json(200, {"ok": True, "time": iso_now()})
+            return
+        if path == "/relay/list":
+            if not self.require_api_secret():
+                return
+            self.send_json(
+                200,
+                {"ok": True, "relays": [relay_public(relay) for relay in load_relays()]},
+            )
             return
         if path.startswith("/rules/"):
             self.send_ruleset(path[7:].strip("/"))
@@ -3968,7 +4188,144 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(200, {"ok": True, "kind": kind, "value": value})
 
+    def handle_relay_heartbeat(self) -> None:
+        """Public agent endpoint: authenticated by the relay token, not API_SECRET."""
+        content_type = str(self.headers.get("Content-Type", "") or "")
+        content_type = content_type.split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self.send_json(415, {"ok": False, "error": "需要 Content-Type: application/json"})
+            return
+        if not self.require_rate_limit("relay", "RATE_LIMIT_RELAY", 120):
+            return
+        payload = self.read_body()
+        auth = str(self.headers.get("Authorization", "") or "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not token:
+            token = str(self.headers.get("X-Relay-Token", "") or "").strip()
+        if not token:
+            token = str(payload.get("token") or "").strip()
+        relays, relay = relay_by_token(token)
+        if relay is None:
+            self.send_json(401, {"ok": False, "error": "token 无效"})
+            return
+
+        ipv6 = str(payload.get("ipv6") or "").strip()
+        if ipv6:
+            try:
+                ip = ipaddress.ip_address(ipv6)
+            except ValueError:
+                self.send_json(400, {"ok": False, "error": "ipv6 无效"})
+                return
+            if ip.version != 6 or ip.is_link_local or ip.is_loopback or ip.is_unspecified:
+                self.send_json(400, {"ok": False, "error": "ipv6 不是可用的全局地址"})
+                return
+        try:
+            listen_port = int(payload.get("listen_port") or 0)
+        except (TypeError, ValueError):
+            self.send_json(400, {"ok": False, "error": "listen_port 无效"})
+            return
+        if listen_port <= 0 or listen_port > 65535:
+            self.send_json(400, {"ok": False, "error": "listen_port 无效"})
+            return
+        try:
+            connections = max(int(payload.get("connections") or 0), 0)
+        except (TypeError, ValueError):
+            connections = 0
+
+        old_ip = str(relay.get("ipv6") or "")
+        relay["last_seen"] = iso_now()
+        if ipv6:
+            relay["ipv6"] = ipv6
+        relay["listen_port"] = listen_port
+        relay["target"] = str(payload.get("target") or "")[:255]
+        relay["version"] = str(payload.get("version") or "")[:64]
+        relay["connections"] = connections
+        save_relays(relays)
+        if ipv6 and ipv6 != old_ip:
+            print(
+                f"[hy2-aio] relay online: {relay.get('name')} {ipv6}:{listen_port}",
+                flush=True,
+            )
+        self.send_json(200, {"ok": True, "relay_id": relay.get("id"), "name": relay.get("name")})
+
+    def handle_relay_add(self) -> None:
+        payload = self.read_body()
+        name = str(payload.get("name") or "home").strip()[:32] or "home"
+        users = normalize_relay_users(payload.get("users"), set(load_users()))
+        relays = load_relays()
+        relay = {
+            "id": "r_" + secrets.token_hex(4),
+            "name": name,
+            "token": secrets.token_urlsafe(24),
+            "created_at": iso_now(),
+            "last_seen": "",
+            "ipv6": "",
+            "listen_port": 0,
+            "target": "",
+            "version": "",
+            "connections": 0,
+            "users": users,
+        }
+        relays.append(relay)
+        save_relays(relays)
+        env = load_env()
+        config = relay_agent_config(env, relay)
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "relay": {
+                    **relay_public(relay),
+                    "token": relay["token"],
+                    "agent_config": config,
+                    "cli": (
+                        f"-panel-url {config['panel_url']} "
+                        f"-relay-token {relay['token']} -relay-name {name}"
+                    ),
+                },
+            },
+        )
+
+    def handle_relay_remove(self) -> None:
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        if not relay_id:
+            self.send_json(400, {"ok": False, "error": "缺少 id"})
+            return
+        relays = [relay for relay in load_relays() if str(relay.get("id")) != relay_id]
+        save_relays(relays)
+        self.send_json(200, {"ok": True})
+
+    def handle_relay_token(self) -> None:
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        for relay in load_relays():
+            if str(relay.get("id")) == relay_id:
+                self.send_json(200, {"ok": True, "token": relay.get("token") or ""})
+                return
+        self.send_json(404, {"ok": False, "error": "中转不存在"})
+
+    def handle_relay_users(self) -> None:
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        if not relay_id:
+            self.send_json(400, {"ok": False, "error": "缺少 id"})
+            return
+        users = normalize_relay_users(payload.get("users"), set(load_users()))
+        relays = load_relays()
+        for relay in relays:
+            if str(relay.get("id")) == relay_id:
+                relay["users"] = users
+                save_relays(relays)
+                self.send_json(200, {"ok": True, "relay": relay_public(relay)})
+                return
+        self.send_json(404, {"ok": False, "error": "中转不存在"})
+
     def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/s/relay/heartbeat":
+            self.handle_relay_heartbeat()
+            return
         if not self.require_api_secret():
             return
         if not self.require_same_origin():
@@ -3983,6 +4340,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.require_rate_limit("api", "RATE_LIMIT_API", 120):
             return
         path = self.path.split("?", 1)[0]
+        if path == "/relay/add":
+            self.handle_relay_add()
+            return
+        if path == "/relay/remove":
+            self.handle_relay_remove()
+            return
+        if path == "/relay/token":
+            self.handle_relay_token()
+            return
+        if path == "/relay/users":
+            self.handle_relay_users()
+            return
         try:
             if path == "/hy2/off":
                 data = hy2_turn_off()

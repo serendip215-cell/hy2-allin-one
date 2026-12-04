@@ -89,6 +89,20 @@ button,a,.dest-host{-webkit-tap-highlight-color:transparent}
 .section-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px}
 .section-h h2{margin:0;font-size:14.5px;font-weight:700}
 .pills{display:flex;flex-wrap:wrap;gap:8px}
+.relay-list{display:flex;flex-direction:column;gap:10px}
+.relay-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.relay-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.relay-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.relay-name{font-weight:700}
+.relay-status{font-size:12.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--faint)}
+.relay-status.online{color:var(--ok);border-color:var(--ok)}
+.relay-status.offline{color:var(--faint)}
+.relay-meta{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:8px;font-size:13px;color:var(--muted)}
+.relay-meta b{color:var(--text);font-family:var(--mono);font-weight:500;word-break:break-all}
+.relay-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.relay-user-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:4px;padding:8px;margin-top:6px}
+.relay-user-list .check-row{margin-top:0}
+@media(max-width:640px){.relay-meta{flex-direction:column;gap:4px}}
 .pill{font-size:13px;padding:5px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
 .pill.ok{color:var(--accent)}.pill.bad{color:var(--bad)}.pill.off{color:var(--faint)}
 .table-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:auto}
@@ -613,6 +627,16 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         </table>
       </div>
     </section>
+    <section class="section">
+      <div class="section-h">
+        <h2><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-server"/></svg>中转代理</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="relayAddBtn" class="btn primary" type="button">添加中转代理</button>
+        </div>
+      </div>
+      <div id="relayList" class="relay-list"></div>
+      <p class="hint" style="margin-top:10px">家里程序启动后会用 Token 上报 IPv6 和在线状态；这里会生成「🏠 名字」节点，并自动加入用户的 Clash 订阅。</p>
+    </section>
     <div class="footer">页面每 10 秒拉取一次 · 后端每 60 秒采集 · 操作后即时更新</div>
   </main>
 </div>
@@ -744,6 +768,24 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
     <div class="modal-actions">
       <button id="noteCancel" class="btn" type="button">取消</button>
       <button id="noteSave" class="btn primary" type="button">保存</button>
+    </div>
+  </div>
+</div>
+<div id="relayModal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="relayTitle">
+  <div class="modal">
+    <h3 id="relayTitle">添加中转代理</h3>
+    <p class="hint">选择这个中转要加到哪些用户的 Clash 订阅里。不勾选 = 所有用户。</p>
+    <div class="limit-group">
+      <label for="relayNameInput">名称</label>
+      <input id="relayNameInput" class="input" type="text" maxlength="32" placeholder="例如 home">
+    </div>
+    <div class="limit-group">
+      <label>分配给用户</label>
+      <div id="relayUserList" class="relay-user-list"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="relayCancel" class="btn" type="button">取消</button>
+      <button id="relaySave" class="btn primary" type="button">保存</button>
     </div>
   </div>
 </div>
@@ -1089,9 +1131,120 @@ function initTheme(){
 let toastTimer=null, openMenu=null, noteUser="";
 let mutateBusy=false;
 let userList=[], liveList=[], siteList=[];
+let relayList=[];
 let userSort={key:"username",dir:1};
 let liveSort={key:"total",dir:-1};
 let siteSort={key:"total",dir:-1};
+
+function renderRelays(){
+  const root=$("relayList");
+  if(!root)return;
+  clearNode(root);
+  if(!relayList.length){
+    root.append(el("p",{className:"hint",text:"还没有中转。点右上角「添加中转代理」，把生成的 Token 填到家里程序。"}));
+    return;
+  }
+  relayList.forEach(relay=>{
+    const card=el("div",{className:"relay-card"},
+      el("div",{className:"relay-head"},
+        el("div",{className:"relay-title"},
+          el("span",{className:"relay-name",text:relay.name||"home"}),
+          el("span",{className:"relay-status "+(relay.online?"online":"offline"),text:relay.online?"在线":"离线"})
+        ),
+        el("span",{className:"hint",text:"最后上报："+(relay.last_seen?formatActive(relay.last_seen):"从未")})
+      ),
+      el("div",{className:"relay-meta"},
+        el("span",{},"家里 IPv6：",el("b",{text:relay.ipv6||"未上报"})),
+        el("span",{},"监听端口：",el("b",{text:String(relay.listen_port||"-")})),
+        el("span",{},"目标：",el("b",{text:relay.target||"-"})),
+        el("span",{},"连接数：",el("b",{text:String(relay.connections||0)})),
+        el("span",{},"用户：",el("b",{text:(relay.users&&relay.users.length)?relay.users.join("、"):"全部用户"}))
+      ),
+      el("div",{className:"relay-actions"},
+        el("button",{className:"btn",type:"button",onclick:()=>copyRelayToken(relay)},"复制 Token"),
+        el("button",{className:"btn",type:"button",onclick:()=>openRelayModal(relay)},"修改用户"),
+        el("button",{className:"btn bad",type:"button",onclick:()=>removeRelay(relay)},"删除")
+      ),
+      el("p",{className:"hint",style:{marginTop:"8px"}},
+        "Clash 订阅里会自动出现「"+relay.node_name+"」节点；家里 IP 变了，等下一次上报即可。")
+    );
+    root.append(card);
+  });
+}
+async function loadRelays(){
+  try{
+    const response=await fetch("api/relay/list?t="+Date.now(),{cache:"no-store"});
+    if(!response.ok)throw new Error("HTTP "+response.status);
+    const data=await response.json();
+    relayList=Array.isArray(data.relays)?data.relays:[];
+    renderRelays();
+  }catch(error){
+    const root=$("relayList");
+    if(root&&!relayList.length)root.textContent="读取中转状态失败："+error.message;
+  }
+}
+async function copyRelayToken(relay){
+  try{
+    const result=await apiPost("api/relay/token",{id:relay.id});
+    await copyText(result.token||"");
+    toast("Token 已复制");
+  }catch(error){toast("复制失败："+error.message)}
+}
+async function removeRelay(relay){
+  if(!confirm("确认删除中转「"+(relay.name||"home")+"」？删除后订阅里不会再出现这个节点。"))return;
+  try{
+    await apiPost("api/relay/remove",{id:relay.id});
+    toast("已删除");
+    await loadRelays();
+  }catch(error){toast("删除失败："+error.message)}
+}
+$("relayAddBtn").onclick=()=>openRelayModal(null);
+let relayEditId="";
+function openRelayModal(relay){
+  relayEditId=relay?relay.id:"";
+  $("relayTitle").textContent=relay?"修改中转用户":"添加中转代理";
+  $("relayNameInput").value=relay?(relay.name||"home"):"home";
+  $("relayNameInput").disabled=!!relay;
+  const root=$("relayUserList");
+  clearNode(root);
+  const selected=new Set(relay&&Array.isArray(relay.users)?relay.users:[]);
+  if(!userList.length){
+    root.append(el("p",{className:"hint",text:"用户列表还没加载，请稍后再试。"}));
+  }else{
+    userList.forEach(user=>{
+      const checkbox=el("input",{type:"checkbox",value:user.username});
+      checkbox.checked=selected.has(user.username);
+      root.append(el("label",{className:"check-row"},checkbox,el("span",{text:user.username+(user.disabled?"（已禁用）":"")})));
+    });
+  }
+  $("relayModal").classList.add("open");
+  setTimeout(()=>$("relayNameInput").focus(),50);
+}
+function closeRelayModal(){
+  $("relayModal").classList.remove("open");
+  relayEditId="";
+}
+async function saveRelay(){
+  const name=String($("relayNameInput").value||"").trim()||"home";
+  const users=[...$("relayUserList").querySelectorAll("input[type=checkbox]:checked")].map(node=>node.value);
+  try{
+    if(relayEditId){
+      await apiPost("api/relay/users",{id:relayEditId,users});
+      toast("用户分配已更新");
+    }else{
+      const result=await apiPost("api/relay/add",{name,users});
+      const relay=result.relay||{};
+      await copyText(relay.token||"");
+      const config=relay.agent_config?JSON.stringify(relay.agent_config,null,2):"";
+      alert("中转已添加。\n\nToken（已复制）：\n"+(relay.token||"")+"\n\n家里程序配置：\n"+config+"\n\n命令行参数：\n"+(relay.cli||""));
+    }
+    closeRelayModal();
+    await loadRelays();
+  }catch(error){toast("保存失败："+error.message)}
+}
+$("relayCancel").onclick=closeRelayModal;
+$("relaySave").onclick=saveRelay;
+$("relayModal").addEventListener("click",event=>{if(event.target===$("relayModal"))closeRelayModal()});
 
 function toast(message){
   const node=$("toast");
@@ -2973,7 +3126,7 @@ document.addEventListener("click",closeMenus);
 document.addEventListener("scroll",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)},true);
 window.addEventListener("resize",()=>{if(openMenu&&openMenu._btn)positionMenu(openMenu,openMenu._btn)});
 document.addEventListener("keydown",event=>{
-  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);closeModeModal();closeNotifyModal();setTrafficModal(false);closeQr();setPortModal(false)}
+  if(event.key==="Escape"){closeMenus();setDrawer(false);setNoteModal(false);setLimitModal(false);closeModeModal();closeNotifyModal();setTrafficModal(false);closeQr();setPortModal(false);closeRelayModal()}
 });
 const NOTICE_KEY="hy2-aio-notice-dismissed-v3";
 const ERROR_KEY="hy2-aio-error-dismissed";
@@ -2990,6 +3143,7 @@ $("errorClose").onclick=()=>{
 };
 initTheme();
 load();
+loadRelays();
 // 后端每 60s 落一次 data.json，前端 10s 拉一次就够及时了：
 // 拉的是同一份静态文件，多拉几次成本几乎为零（nginx + 一个 JSON 文件），
 // 但用户点开页面时不用干等一分钟才看到数字变化。
@@ -2997,6 +3151,7 @@ load();
 let refreshTimer=setInterval(()=>{
   if(document.hidden)return;
   load();
+  loadRelays();
 },10000);
 document.addEventListener("visibilitychange",()=>{
   if(!document.hidden)load();
