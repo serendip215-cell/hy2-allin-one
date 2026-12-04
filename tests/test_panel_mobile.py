@@ -104,6 +104,24 @@ class MobileTouchTargetsAndModalsTests(unittest.TestCase):
         self.assertIn("grid-template-columns:1fr", self.block360)
         self.assertIn("#trafficModal .traffic-kpis", self.block360)
 
+    def test_traffic_modal_prevents_horizontal_overflow(self):
+        self.assertRegex(self.html, r"\.traffic-tile\{[^}]*min-width:0")
+        self.assertRegex(self.html, r"\.traffic-body\{[^}]*overflow-x:hidden")
+        self.assertRegex(self.block640, r"#trafficModal\s+\.heat\{[^}]*min-width:0;width:100%")
+        self.assertIn("#trafficModal .dest-table tbody tr{display:grid", self.block640)
+        self.assertIn("#trafficModal .dest-table thead tr{display:flex", self.block640)
+
+    def test_traffic_tables_emit_card_classes_and_labels(self):
+        live_fn = self.html[self.html.index("function renderLiveRows(") : self.html.index("function toggleSiteDetail(")]
+        site_fn = self.html[self.html.index("function renderSiteRows(") : self.html.index("async function copyText(")]
+        self.assertIn("col-host", live_fn)
+        self.assertIn('"data-label":"客户端"', live_fn)
+        self.assertIn('"data-label":"状态"', live_fn)
+        self.assertIn("col-host", site_fn)
+        self.assertIn('"data-label":"合计"', site_fn)
+        self.assertIn('"data-label":"次数"', site_fn)
+        self.assertIn('"data-label":"占比"', site_fn)
+
 
 if __name__ == "__main__":
     unittest.main()
