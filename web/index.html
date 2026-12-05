@@ -816,6 +816,14 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       <div id="relayDeployWindows" hidden>
         <p class="hint">下载后拷到中转电脑，双击运行；也可以直接用下面的命令安装或更新。</p>
         <button id="relayDownloadWin" class="btn primary" type="button">下载 Windows 安装文件</button>
+        <div class="limit-group" style="margin-top:14px">
+          <label for="relayInstallDir">安装目录（可选）</label>
+          <div class="relay-cmd" style="margin-top:0">
+            <input id="relayInstallDir" class="input" type="text" maxlength="240" style="flex:1;min-width:0" placeholder="留空 = 自动；例如 D:\home-relay">
+            <button id="relayInstallDirApply" class="btn" type="button">生成命令</button>
+          </div>
+          <p class="hint">只对下面的命令生效；填具体目录，例如 D:\home-relay（不要只填 D:\）。临时下载文件仍在 %TEMP%。</p>
+        </div>
         <p class="hint" style="margin-top:12px">在 PowerShell 中运行（安装和更新都用它）：</p>
         <div class="relay-cmd">
           <code id="relayWindowsCmd"></code>
@@ -1309,6 +1317,7 @@ function resetRelayFlow(mode,relay){
   $("relayWindowsCmd").dataset.cmd="";
   $("relayLinuxCmd").textContent="";
   $("relayLinuxCmd").dataset.cmd="";
+  $("relayInstallDir").value="";
   showRelayStep(mode==="deploy"?2:1);
   $("relayModal").classList.add("open");
   if(mode==="add")setTimeout(()=>$("relayNameInput").focus(),50);
@@ -1381,7 +1390,8 @@ async function renderRelayDeploy(){
   winCmd.dataset.cmd="";
   linuxCmd.dataset.cmd="";
   try{
-    const data=await apiPost("api/relay/commands",{id:relay.id});
+    const installDir=os==="windows"?String($("relayInstallDir").value||"").trim():"";
+    const data=await apiPost("api/relay/commands",{id:relay.id,install_dir:installDir});
     winCmd.textContent=data.windows||"";
     winCmd.dataset.cmd=data.windows||"";
     linuxCmd.textContent=data.linux||"";
@@ -1432,6 +1442,10 @@ $("relayOsLinux").onclick=()=>chooseRelayOS("linux");
 $("relayDownloadWin").onclick=downloadRelayWindows;
 $("relayWindowsCopy").onclick=()=>copyRelayCommand("relayWindowsCmd");
 $("relayCopyCmd").onclick=()=>copyRelayCommand("relayLinuxCmd");
+$("relayInstallDirApply").onclick=()=>{if(relayFlow.step===3&&relayFlow.os==="windows")renderRelayDeploy();};
+$("relayInstallDir").addEventListener("keydown",event=>{
+  if(event.key==="Enter"&&relayFlow.step===3&&relayFlow.os==="windows"){event.preventDefault();renderRelayDeploy();}
+});
 $("relayCancel").onclick=closeRelayModal;
 $("relayModal").addEventListener("click",event=>{if(event.target===$("relayModal"))closeRelayModal()});
 

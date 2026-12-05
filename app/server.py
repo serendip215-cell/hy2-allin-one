@@ -783,7 +783,53 @@ def relay_download_url(env: dict[str, str], relay: dict[str, Any], os_name: str)
     return f"{public_base_url(env)}/s/relay/download/{urllib.parse.quote(relay_id, safe='')}?{query}"
 
 
-def relay_update_commands(env: dict[str, str], relay: dict[str, Any]) -> dict[str, str]:
+MAX_WINDOWS_INSTALL_DIR = 240
+
+
+def normalize_windows_install_dir(value: Any) -> str:
+    """Validate the optional Windows install directory for the generated command.
+
+    The value is placed inside PowerShell single quotes, so only characters that
+    cannot appear in a Windows path (or would break the quoting) are rejected.
+    Empty means auto-detect / default location.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) > MAX_WINDOWS_INSTALL_DIR:
+        raise ValueError("安装目录太长（最多 240 个字符）")
+    if any(ch in raw for ch in ("\x00", "\r", "\n", "'")):
+        raise ValueError("安装目录包含不支持的字符")
+    raw = raw.replace("/", "\\")
+    if not (re.match(r"^[A-Za-z]:\\", raw) or raw.startswith("\\\\")):
+        raise ValueError("安装目录必须是绝对路径，例如 D:\\home-relay")
+    if any(ch in raw for ch in '<>"|?*'):
+        raise ValueError("安装目录包含 Windows 不允许的字符")
+    if raw.startswith("\\\\"):
+        raw = raw.rstrip("\\")
+        parts = [part for part in raw.split("\\") if part]
+        if len(parts) < 2:
+            raise ValueError("网络路径至少要包含服务器和共享名")
+        if ":" in raw:
+            raise ValueError("网络路径不能包含冒号")
+    else:
+        if ":" in raw[2:]:
+            raise ValueError("安装目录包含 Windows 不允许的字符")
+        # A trailing separator makes PowerShell 5.1 re-quote the native argument
+        # as "D:\dir\", where the backslash escapes the closing quote.
+        raw = raw.rstrip("\\")
+        if len(raw) <= 2:
+            raise ValueError("请选择具体安装目录，例如 D:\\home-relay")
+    return raw
+
+
+def powershell_single_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def relay_update_commands(
+    env: dict[str, str], relay: dict[str, Any], install_dir: str = ""
+) -> dict[str, str]:
     """Stable one-line install/update commands for a relay.
 
     They download the configured installer to a temporary directory, then run
@@ -792,16 +838,21 @@ def relay_update_commands(env: dict[str, str], relay: dict[str, Any]) -> dict[st
     replaces the systemd binary and restarts the service. The same command
     therefore covers first install and later updates.
 
+    install_dir optionally pins the Windows program location, e.g. D:\\home-relay.
+    It only changes the final install location; the temporary download stays in
+    %TEMP% so the installer can never try to replace itself.
+
     The relay token is embedded on purpose: the download endpoint authenticates
     with it. Treat the command as a secret.
     """
     base = public_base_url(env)
     token = str(relay.get("token") or "")
+    install_arg = " " + powershell_single_quote(install_dir) if install_dir else ""
     windows = (
         f"irm '{base}/s/relay/self-update?os=windows' "
         f"-Headers @{{Authorization='Bearer {token}'}} "
         '-OutFile "$env:TEMP\\home-relay-install.exe" -ErrorAction Stop; '
-        'if ($?) { & "$env:TEMP\\home-relay-install.exe" install }'
+        f'if ($?) {{ & "$env:TEMP\\home-relay-install.exe" install{install_arg} }}'
     )
     linux = (
         f"curl -fsSL -H 'Authorization: Bearer {token}' "
@@ -4642,7 +4693,12 @@ class Handler(BaseHTTPRequestHandler):
         if relay is None:
             self.send_json(404, {"ok": False, "error": "中转不存在"})
             return
-        self.send_json(200, {"ok": True, **relay_update_commands(load_env(), relay)})
+        try:
+            install_dir = normalize_windows_install_dir(payload.get("install_dir"))
+        except ValueError as error:
+            self.send_json(400, {"ok": False, "error": str(error)})
+            return
+        self.send_json(200, {"ok": True, **relay_update_commands(load_env(), relay, install_dir)})
 
     def handle_relay_download(self, path: str) -> None:
         """Public download endpoint authenticated by a short-lived signature."""

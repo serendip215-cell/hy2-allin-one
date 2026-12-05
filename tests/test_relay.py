@@ -118,6 +118,74 @@ class RelayFeatureTests(unittest.TestCase):
         self.assertIn("-o /tmp/home-relay", linux)
         self.assertTrue(linux.endswith("sudo /tmp/home-relay install"))
 
+    def test_update_commands_with_install_dir(self):
+        commands = self.ns["relay_update_commands"](
+            ENV, self.relay(), "D:\\home-relay"
+        )
+        self.assertTrue(
+            commands["windows"].endswith(
+                'if ($?) { & "$env:TEMP\\home-relay-install.exe" install \'D:\\home-relay\' }'
+            )
+        )
+        self.assertNotIn("D:\\home-relay", commands["linux"])
+
+    def test_normalize_windows_install_dir(self):
+        normalize = self.ns["normalize_windows_install_dir"]
+        self.assertEqual("", normalize(""))
+        self.assertEqual("", normalize(None))
+        self.assertEqual("D:\\home-relay", normalize("D:/home-relay"))
+        self.assertEqual("D:\\home-relay", normalize(" D:\\home-relay "))
+        self.assertEqual("D:\\home-relay", normalize("D:\\home-relay\\"))
+        self.assertEqual("\\\\server\\share", normalize("\\\\server\\share\\"))
+        with self.assertRaises(ValueError):
+            normalize("home-relay")
+        with self.assertRaises(ValueError):
+            normalize("D:\\")
+        with self.assertRaises(ValueError):
+            normalize("\\\\server\\")
+        with self.assertRaises(ValueError):
+            normalize("D:\\bad'name")
+        with self.assertRaises(ValueError):
+            normalize("D:\\bad:name")
+        with self.assertRaises(ValueError):
+            normalize("D:\\bad|name")
+        with self.assertRaises(ValueError):
+            normalize("D:\\" + "x" * 240)
+
+    def test_commands_endpoint_validates_install_dir(self):
+        old_env_loader = self.ns["load_env"]
+        old_relays_file = self.ns["RELAYS_FILE"]
+        try:
+            self.ns["RELAYS_FILE"] = Path(tempfile.mkdtemp()) / "relays.json"
+            self.ns["load_env"] = lambda: ENV
+            self.ns["save_relays"]([self.relay()])
+            captured = {}
+
+            class FakeHandler:
+                payload = {"id": "r_test", "install_dir": "D:/home-relay"}
+
+                def read_body(self):
+                    return self.payload
+
+                def send_json(self, status, body):
+                    captured["status"] = status
+                    captured["body"] = body
+
+            self.ns["Handler"].handle_relay_commands(FakeHandler())
+            self.assertEqual(200, captured["status"])
+            self.assertIn("install 'D:\\home-relay'", captured["body"]["windows"])
+
+            captured.clear()
+
+            class BadHandler(FakeHandler):
+                payload = {"id": "r_test", "install_dir": "home-relay"}
+
+            self.ns["Handler"].handle_relay_commands(BadHandler())
+            self.assertEqual(400, captured["status"])
+        finally:
+            self.ns["load_env"] = old_env_loader
+            self.ns["RELAYS_FILE"] = old_relays_file
+
     def test_self_update_endpoint_uses_relay_token(self):
         assets = Path(tempfile.mkdtemp())
         (assets / "home-relay-windows-amd64.exe").write_bytes(b"MZ-fake-installer")
