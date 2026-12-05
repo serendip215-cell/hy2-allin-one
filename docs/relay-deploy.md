@@ -90,7 +90,7 @@ ip -6 addr show scope global
 说明：
 
 - 这是图形程序，双击后没有黑窗口是正常的。
-- 日志在 `%LOCALAPPDATA%\HomeRelay\home-relay.log`。
+- 日志写在 **exe 同目录**的 `home-relay.log`（例如 `C:\Users\oo\home-relay\home-relay.log`）。如果程序所在目录不可写（例如 Program Files），会自动改写到 `%LOCALAPPDATA%\HomeRelay\home-relay.log`。
 - 程序**不会开机自启**，需要时手动双击。要开机自启，可把快捷方式放进「启动」文件夹或用任务计划程序。
 - 安装文件里已经内置配置，不需要 `config.json`。
 
@@ -243,10 +243,16 @@ sudo tcpdump -n -i en0 'host <VPS_IP> and tcp port 443'
 
 浏览的同时看中转机日志。
 
-Windows：
+Windows（在 exe 所在目录执行；若不在该目录，把路径换成实际位置）：
 
 ```powershell
-Get-Content $env:LOCALAPPDATA\HomeRelay\home-relay.log -Tail 20
+Get-Content .\home-relay.log -Tail 20
+```
+
+如果程序目录不可写而回退到了 AppData，则用：
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\HomeRelay\home-relay.log" -Tail 20
 ```
 
 Linux：
@@ -306,7 +312,7 @@ sudo ss -tn '( sport = :8443 )'
 | 手机和电脑都连不上 | 防火墙没放行 443、路由器拦了 IPv6 入站、运营商封 443 | 用 `nc -6` 从外网测；检查防火墙和路由器 |
 | 之前能用，突然全超时 | 家里 IPv6 前缀变了，固定 IPv6 已过期 | 查新的固定地址，面板改掉后重新生成安装文件 |
 | 节点列表里没有 `🏠` | 订阅没更新 / 中转不在线 / 没分配该用户 / 客户端格式旧 | 更新订阅；确认面板在线与用户分配；Shadowrocket 需用 v2ray 订阅 |
-| Windows 双击没反应 | 图形程序无控制台窗口 | 看 `%LOCALAPPDATA%\HomeRelay\home-relay.log` |
+| Windows 双击没反应 | 图形程序无控制台窗口 | 看 exe 同目录的 `home-relay.log`（不可写时在 `%LOCALAPPDATA%\HomeRelay\home-relay.log`） |
 | 启动失败提示端口占用 | 443 被其他程序占用 | 停掉占用 443 的程序 |
 | Linux 服务起不来 | 配置/权限/端口问题 | `systemctl status`、`journalctl -u` 查看具体报错 |
 
