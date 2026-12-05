@@ -783,6 +783,34 @@ def relay_download_url(env: dict[str, str], relay: dict[str, Any], os_name: str)
     return f"{public_base_url(env)}/s/relay/download/{urllib.parse.quote(relay_id, safe='')}?{query}"
 
 
+def relay_update_commands(env: dict[str, str], relay: dict[str, Any]) -> dict[str, str]:
+    """Stable one-line install/update commands for a relay.
+
+    They download the configured installer to a temporary directory, then run
+    its `install` subcommand. On Windows install finds the running relay and
+    replaces it (one UAC prompt if the old one ran elevated); on Linux install
+    replaces the systemd binary and restarts the service. The same command
+    therefore covers first install and later updates.
+
+    The relay token is embedded on purpose: the download endpoint authenticates
+    with it. Treat the command as a secret.
+    """
+    base = public_base_url(env)
+    token = str(relay.get("token") or "")
+    windows = (
+        f"irm '{base}/s/relay/self-update?os=windows' "
+        f"-Headers @{{Authorization='Bearer {token}'}} "
+        '-OutFile "$env:TEMP\\home-relay-install.exe" -ErrorAction Stop; '
+        'if ($?) { & "$env:TEMP\\home-relay-install.exe" install }'
+    )
+    linux = (
+        f"curl -fsSL -H 'Authorization: Bearer {token}' "
+        f"'{base}/s/relay/self-update?os=linux' -o /tmp/home-relay "
+        "&& chmod +x /tmp/home-relay && sudo /tmp/home-relay install"
+    )
+    return {"windows": windows, "linux": linux}
+
+
 def net_counters(iface: str) -> tuple[int, int]:
     base = Path("/sys/class/net") / iface / "statistics"
     rx = int((base / "rx_bytes").read_text(encoding="utf-8").strip())
@@ -4260,6 +4288,9 @@ class Handler(BaseHTTPRequestHandler):
                 {"ok": True, "relays": [relay_public(relay) for relay in load_relays()]},
             )
             return
+        if path == "/s/relay/self-update":
+            self.handle_relay_self_update()
+            return
         if path.startswith("/s/relay/download/"):
             self.handle_relay_download(path)
             return
@@ -4572,6 +4603,47 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
+    def handle_relay_self_update(self) -> None:
+        """Stable agent endpoint: the relay token authorizes downloading its
+        own configured installer. Used by the one-command install/update flow
+        shown on the panel deploy page."""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        os_name = (query.get("os") or ["windows"])[0].strip().lower()
+        if os_name not in RELAY_ASSET_FILES:
+            self.send_json(400, {"ok": False, "error": "不支持的系统"})
+            return
+        auth = str(self.headers.get("Authorization", "") or "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not token:
+            token = str(self.headers.get("X-Relay-Token", "") or "").strip()
+        _, relay = relay_by_token(token)
+        if relay is None:
+            self.send_json(401, {"ok": False, "error": "token 无效"})
+            return
+        if not self.require_rate_limit("relay-self-update", "RATE_LIMIT_RELAY_DOWNLOAD", 60):
+            return
+        env = load_env()
+        try:
+            body = build_relay_installer(os_name, relay_installer_config(env, relay))
+        except FileNotFoundError as error:
+            self.send_json(503, {"ok": False, "error": str(error)})
+            return
+        except ValueError as error:
+            self.send_json(500, {"ok": False, "error": str(error)})
+            return
+        filename = f"home-relay-{relay_safe_name(relay)}" + (".exe" if os_name == "windows" else "")
+        self.send_binary_download(body, filename)
+
+    def handle_relay_commands(self) -> None:
+        """Return the stable install/update commands for the deploy page."""
+        payload = self.read_body()
+        relay_id = str(payload.get("id") or "")
+        relay = next((item for item in load_relays() if str(item.get("id")) == relay_id), None)
+        if relay is None:
+            self.send_json(404, {"ok": False, "error": "中转不存在"})
+            return
+        self.send_json(200, {"ok": True, **relay_update_commands(load_env(), relay)})
+
     def handle_relay_download(self, path: str) -> None:
         """Public download endpoint authenticated by a short-lived signature."""
         relay_id = path[len("/s/relay/download/"):].strip("/")
@@ -4644,6 +4716,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/relay/download-ticket":
             self.handle_relay_download_ticket()
+            return
+        if path == "/relay/commands":
+            self.handle_relay_commands()
             return
         if path == "/relay/settings":
             self.handle_relay_settings()

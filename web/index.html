@@ -814,8 +814,13 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
     </div>
     <div id="relayStepDeploy" hidden>
       <div id="relayDeployWindows" hidden>
-        <p class="hint">下载后拷到中转电脑，双击运行。第一次运行 Windows 会弹出防火墙提示，勾选「专用网络」并点「允许访问」。</p>
+        <p class="hint">下载后拷到中转电脑，双击运行；也可以直接用下面的命令安装或更新。</p>
         <button id="relayDownloadWin" class="btn primary" type="button">下载 Windows 安装文件</button>
+        <p class="hint" style="margin-top:12px">在 PowerShell 中运行（安装和更新都用它）：</p>
+        <div class="relay-cmd">
+          <code id="relayWindowsCmd"></code>
+          <button id="relayWindowsCopy" class="btn" type="button">复制</button>
+        </div>
         <ol class="relay-steps">
           <li>把下载的文件拷到中转电脑，双击运行。</li>
           <li>防火墙提示点「允许访问」。如果没弹或点错了，用管理员 PowerShell 执行：<code>New-NetFirewallRule -DisplayName "HomeRelay" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow</code></li>
@@ -824,7 +829,7 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         </ol>
       </div>
       <div id="relayDeployLinux" hidden>
-        <p class="hint">把下面命令粘贴到中转机执行（需要 root）：</p>
+        <p class="hint">把下面命令粘贴到中转机执行（需要 root；重新执行就是更新）：</p>
         <div class="relay-cmd">
           <code id="relayLinuxCmd"></code>
           <button id="relayCopyCmd" class="btn" type="button">复制</button>
@@ -1300,7 +1305,10 @@ function resetRelayFlow(mode,relay){
   $("relayDeployWindows").hidden=true;
   $("relayDeployLinux").hidden=true;
   $("relayDeployNote").textContent="";
+  $("relayWindowsCmd").textContent="";
+  $("relayWindowsCmd").dataset.cmd="";
   $("relayLinuxCmd").textContent="";
+  $("relayLinuxCmd").dataset.cmd="";
   showRelayStep(mode==="deploy"?2:1);
   $("relayModal").classList.add("open");
   if(mode==="add")setTimeout(()=>$("relayNameInput").focus(),50);
@@ -1366,18 +1374,21 @@ async function renderRelayDeploy(){
     :((relay.status==="pending"||!relay.last_seen)
       ?"部署后回到本页面，状态会自动变成「在线」。"
       :"");
-  if(os!=="linux")return;
-  const target=$("relayLinuxCmd");
-  target.textContent="正在生成安装命令…";
-  target.dataset.cmd="";
+  const winCmd=$("relayWindowsCmd");
+  const linuxCmd=$("relayLinuxCmd");
+  winCmd.textContent="正在生成安装命令…";
+  linuxCmd.textContent="正在生成安装命令…";
+  winCmd.dataset.cmd="";
+  linuxCmd.dataset.cmd="";
   try{
-    const data=await apiPost("api/relay/download-ticket",{id:relay.id,os:"linux"});
-    const filename=data.filename||"home-relay";
-    const command="curl -fsSL '"+data.url+"' -o "+filename+" && chmod +x "+filename+" && sudo ./"+filename+" install";
-    target.textContent=command;
-    target.dataset.cmd=command;
+    const data=await apiPost("api/relay/commands",{id:relay.id});
+    winCmd.textContent=data.windows||"";
+    winCmd.dataset.cmd=data.windows||"";
+    linuxCmd.textContent=data.linux||"";
+    linuxCmd.dataset.cmd=data.linux||"";
   }catch(error){
-    target.textContent="生成失败："+error.message;
+    winCmd.textContent="生成失败："+error.message;
+    linuxCmd.textContent="生成失败："+error.message;
   }
 }
 
@@ -1390,8 +1401,9 @@ async function downloadRelayWindows(){
   }catch(error){toast("下载失败："+error.message)}
 }
 
-async function copyRelayInstallCmd(){
-  const command=$("relayLinuxCmd").dataset.cmd||"";
+async function copyRelayCommand(id){
+  const node=$(id);
+  const command=node&&node.dataset.cmd||"";
   if(!command)return;
   try{
     await copyText(command);
@@ -1418,7 +1430,8 @@ $("relaySave").onclick=saveRelay;
 $("relayOsWindows").onclick=()=>chooseRelayOS("windows");
 $("relayOsLinux").onclick=()=>chooseRelayOS("linux");
 $("relayDownloadWin").onclick=downloadRelayWindows;
-$("relayCopyCmd").onclick=copyRelayInstallCmd;
+$("relayWindowsCopy").onclick=()=>copyRelayCommand("relayWindowsCmd");
+$("relayCopyCmd").onclick=()=>copyRelayCommand("relayLinuxCmd");
 $("relayCancel").onclick=closeRelayModal;
 $("relayModal").addEventListener("click",event=>{if(event.target===$("relayModal"))closeRelayModal()});
 

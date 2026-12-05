@@ -105,6 +105,66 @@ class RelayFeatureTests(unittest.TestCase):
         _, missing = self.ns["relay_by_token"]("wrong-token")
         self.assertIsNone(missing)
 
+    def test_update_commands_use_token_auth(self):
+        commands = self.ns["relay_update_commands"](ENV, self.relay())
+        windows = commands["windows"]
+        self.assertIn("https://panel.example.com/s/relay/self-update?os=windows", windows)
+        self.assertIn("-Headers @{Authorization='Bearer relay-token'}", windows)
+        self.assertIn("-OutFile \"$env:TEMP\\home-relay-install.exe\" -ErrorAction Stop", windows)
+        self.assertTrue(windows.endswith('if ($?) { & "$env:TEMP\\home-relay-install.exe" install }'))
+        linux = commands["linux"]
+        self.assertIn("https://panel.example.com/s/relay/self-update?os=linux", linux)
+        self.assertIn("-H 'Authorization: Bearer relay-token'", linux)
+        self.assertIn("-o /tmp/home-relay", linux)
+        self.assertTrue(linux.endswith("sudo /tmp/home-relay install"))
+
+    def test_self_update_endpoint_uses_relay_token(self):
+        assets = Path(tempfile.mkdtemp())
+        (assets / "home-relay-windows-amd64.exe").write_bytes(b"MZ-fake-installer")
+        old_assets = self.ns["RELAY_ASSETS_DIR"]
+        old_env_loader = self.ns["load_env"]
+        old_relays_file = self.ns["RELAYS_FILE"]
+        try:
+            self.ns["RELAY_ASSETS_DIR"] = assets
+            self.ns["RELAYS_FILE"] = Path(tempfile.mkdtemp()) / "relays.json"
+            self.ns["load_env"] = lambda: ENV
+            self.ns["save_relays"]([self.relay()])
+
+            captured = {}
+
+            class FakeHandler:
+                path = "/s/relay/self-update?os=windows"
+                headers = {"Authorization": "Bearer relay-token"}
+                command = "GET"
+
+                def require_rate_limit(self, *args, **kwargs):
+                    return True
+
+                def send_json(self, status, payload):
+                    captured["status"] = status
+                    captured["payload"] = payload
+
+                def send_binary_download(self, body, filename):
+                    captured["body"] = body
+                    captured["filename"] = filename
+
+            self.ns["Handler"].handle_relay_self_update(FakeHandler())
+            self.assertTrue(captured["body"].startswith(b"MZ-fake-installer"))
+            self.assertEqual("home-relay-home.exe", captured["filename"])
+
+            captured.clear()
+
+            class BadTokenHandler(FakeHandler):
+                headers = {"Authorization": "Bearer wrong-token"}
+
+            self.ns["Handler"].handle_relay_self_update(BadTokenHandler())
+            self.assertEqual(401, captured["status"])
+            self.assertEqual("token 无效", captured["payload"]["error"])
+        finally:
+            self.ns["RELAY_ASSETS_DIR"] = old_assets
+            self.ns["load_env"] = old_env_loader
+            self.ns["RELAYS_FILE"] = old_relays_file
+
     def test_inject_online_relay(self):
         self.ns["save_relays"]([self.relay()])
         body = self.ns["inject_relay_nodes"](BASE_YAML.encode("utf-8"), ENV, INFO, "user1")

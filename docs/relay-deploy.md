@@ -75,6 +75,22 @@ ip -6 addr show scope global
 
 ## 二、部署到 Windows 中转机
 
+### 命令安装或更新（推荐）
+
+在面板部署页复制 Windows 命令，粘贴到中转机的 PowerShell 执行。命令会：
+
+1. 从面板下载当前配置的安装文件到临时目录；
+2. 自动找到正在运行的中转（监听 443），停止、替换并启动；
+3. 新机器没有旧版本时，安装到 `%LOCALAPPDATA%\HomeRelay\home-relay.exe`。
+
+旧版本是以管理员权限启动的，第一次替换会弹一次 UAC，点「是」即可。命令里包含中转 Token，**不要公开发出去**。以后更新也运行同一条命令，不需要再去面板生成新链接。
+
+如果中转没有在运行，命令会按「新机器」处理，安装到默认目录。想更新原来的目录，在命令最后加上路径，例如 `... install "C:\Users\你的用户名\home-relay"`。
+
+也可以继续用下面的手动方式。
+
+### 手动下载安装
+
 1. 在面板部署页点「下载 Windows 安装文件」，得到一个 `home-relay-xxx.exe`。
 2. 把文件拷到中转电脑任意目录，双击运行。
 3. 第一次运行 Windows 会弹出防火墙提示：勾选「专用网络」，点「允许访问」。
@@ -91,7 +107,7 @@ ip -6 addr show scope global
 
 - 这是图形程序，双击后没有黑窗口是正常的。**启动成功会弹出一个 8 秒自动关闭的提示框**，写明监听地址、转发目标和日志位置。
 - 如果已经有一个实例在运行，再双击会弹出「HomeRelay 已经在运行」的提示并直接退出，不会重复转发。
-- 日志写在 **exe 同目录**的 `home-relay.log`（例如 `C:\Users\oo\home-relay\home-relay.log`）。如果程序所在目录不可写（例如 Program Files），会自动改写到 `%LOCALAPPDATA%\HomeRelay\home-relay.log`。
+- 日志写在 **exe 同目录**的 `home-relay.log`（例如 `C:\Users\oo\home-relay\home-relay.log`）。如果程序所在目录不可写（例如 Program Files），会自动改写到 `%LOCALAPPDATA%\HomeRelay\home-relay.log`。日志超过 10 MiB 自动轮转，保留最近 3 个备份（`.1`/`.2`/`.3`），不需要手动清理。
 - 程序**不会开机自启**，需要时手动双击。要开机自启，可把快捷方式放进「启动」文件夹或用任务计划程序。
 - 安装文件里已经内置配置，不需要 `config.json`。
 
@@ -106,18 +122,22 @@ nc -6 -z -G 6 你的家里IPv6 443 && echo OK
 
 ## 三、部署到 Linux 中转机
 
-1. 在面板部署页复制命令，粘贴到中转 Linux 上执行（需要 root）：
+1. 在面板部署页复制命令，粘贴到中转 Linux 上执行（需要 root）。命令里包含中转 Token，**不要公开发出去**：
 
    ```bash
-   curl -fsSL '面板给出的下载地址' -o home-relay && chmod +x home-relay
-   sudo ./home-relay install
+   curl -fsSL -H 'Authorization: Bearer <token>' \
+     'https://面板地址/s/relay/self-update?os=linux' -o /tmp/home-relay
+   chmod +x /tmp/home-relay
+   sudo /tmp/home-relay install
    ```
 
 2. `install` 会自动：
    - 检查内置配置；
    - 把程序复制到 `/usr/local/bin/home-relay-<名称>`；
    - 写入 `/etc/systemd/system/home-relay-<名称>.service`；
-   - `enable --now` 并立即启动。
+   - 设置开机启动并 `systemctl restart`，立即启动或重启服务。
+
+   以后更新时重新执行同一条命令即可，正在运行的服务会被替换并重启。
 
 3. 如果开了防火墙，放行 TCP 443：
 
@@ -148,7 +168,7 @@ nc -6 -z -G 6 你的家里IPv6 443 && echo OK
 
 说明：
 
-- `install` 成功后会在终端打印「已安装并启动」；手动前台运行时，终端或 `journalctl` 会显示 `HomeRelay 已启动`。
+- `install` 成功后会在终端打印「已安装并启动（或重启）」；手动前台运行时，终端或 `journalctl` 会显示 `HomeRelay 已启动`。Linux 默认用 journald，日志轮转由系统负责；如果手动配置了 `log_file`，文件超过 10 MiB 会自动轮转并保留 3 个备份。
 - 如果同一台机器上已经有一个实例占用 443，再次启动会提示「监听地址已被占用，可能已经在运行」并正常退出，不会重复转发。
 
 ---
@@ -320,6 +340,8 @@ sudo ss -tn '( sport = :8443 )'
 | 节点列表里没有 `🏠` | 订阅没更新 / 中转不在线 / 没分配该用户 / 客户端格式旧 | 更新订阅；确认面板在线与用户分配；Shadowrocket 需用 v2ray 订阅 |
 | Windows 双击没反应 | 图形程序无控制台窗口 | 看 exe 同目录的 `home-relay.log`（不可写时在 `%LOCALAPPDATA%\HomeRelay\home-relay.log`） |
 | 启动提示「已经在运行」或端口占用 | 已经有一个实例在跑，或 443 被其他程序占用 | 不需要重复启动；确认没有实例后，再检查 443 被谁占用 |
+| Windows 运行命令后弹出 UAC | 旧版本是以管理员权限启动的 | 点「是」即可替换；取消则旧版本继续运行，不会中断 |
+| 命令下载失败或提示 token 无效 | 面板没升级到支持自更新的版本，或中转已删除 | 先升级面板；删除过中转就重新添加并重新获取命令 |
 | Linux 服务起不来 | 配置/权限/端口问题 | `systemctl status`、`journalctl -u` 查看具体报错 |
 
 ---
@@ -333,6 +355,7 @@ sudo ss -tn '( sport = :8443 )'
 - 只转发 **TCP**；Hysteria2 的 QUIC（UDP）不走中转，请使用 VLESS 节点。
 - 家里电脑不能睡眠，否则中转断开。
 - 改固定 IPv6、改用户名等配置后，必须**重新生成并替换安装文件**，旧文件里的配置不会自动更新。
+- 面板部署页给出的安装/更新命令包含中转 Token，等同于安装文件的下载凭证，不要公开分享。
 
 ---
 
@@ -412,6 +435,6 @@ sudo ss -tn '( sport = :8443 )'
 ## 十一、变更与卸载
 
 - **改固定 IPv6 / 名称 / 用户**：在面板「设置」里改；IPv6 改完后重新下载安装文件并替换。
-- **更新中转程序**：面板「部署」重新生成，按原系统步骤覆盖安装；Linux 直接重新执行安装命令即可。
+- **更新中转程序**：在面板「部署」页复制对应系统的命令，重新执行即可。Windows 会自动找到并替换正在运行的版本（必要时弹一次 UAC），Linux 会替换程序并重启服务。
 - **删除中转**：面板中转代理 → 删除；同时停止并删除中转电脑上的程序（Windows 结束进程，Linux `sudo home-relay-<名称> uninstall`）。
 - **停止使用**：删除中转和对应节点即可；不影响 VPS 上原有的 HY2/VLESS 节点。
