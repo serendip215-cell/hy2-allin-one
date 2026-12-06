@@ -91,7 +91,7 @@ button,a,.dest-host{-webkit-tap-highlight-color:transparent}
 .section-h h2{margin:0;font-size:14.5px;font-weight:700}
 .pills{display:flex;flex-wrap:wrap;gap:8px}
 .relay-list{display:flex;flex-direction:column;gap:10px}
-.relay-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.relay-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;min-width:0;overflow-wrap:anywhere}
 .relay-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .relay-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .relay-name{font-weight:700}
@@ -109,11 +109,11 @@ button,a,.dest-host{-webkit-tap-highlight-color:transparent}
 .relay-os:hover{border-color:var(--accent)}
 .relay-os strong{font-size:15px}
 .relay-os span{font-size:12.5px;color:var(--muted)}
+#relayModal .modal{width:min(500px,94vw)}
 .relay-cmd{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
-.relay-cmd code{flex:1;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:8px;font-family:var(--mono);font-size:12.5px;word-break:break-all;white-space:pre-wrap;max-height:150px;overflow:auto}
+.relay-cmd code{flex:1;min-width:0;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:8px;font-family:var(--mono);font-size:12.5px;word-break:break-all;white-space:pre-wrap;max-height:150px;overflow:auto}
 .relay-steps{margin:10px 0 0 18px;color:var(--muted);font-size:13px;line-height:1.7}
-.relay-steps code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:1px 4px;overflow-wrap:anywhere}
-@media(max-width:640px){.relay-meta{flex-direction:column;gap:4px}.relay-os-grid{grid-template-columns:1fr}}
+.relay-steps code{font-family:var(--mono);font-size:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:1px 4px;overflow-wrap:anywhere;word-break:break-word}
 .pill{font-size:13px;padding:5px 9px;border-radius:4px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
 .pill.ok{color:var(--accent)}.pill.bad{color:var(--bad)}.pill.off{color:var(--faint)}
 .table-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:auto}
@@ -536,6 +536,16 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
   #trafficModal #trafficSiteTable tbody tr.site-detail td{display:block;width:100%}
   #trafficModal .dest-host{max-width:100%}
   .site-detail .site-detail-inner dl{grid-template-columns:auto 1fr;gap:4px 10px}
+  .main .relay-card{padding:12px}
+  .main .relay-meta{flex-direction:column;gap:4px}
+  .main .relay-actions .btn{min-height:36px}
+  #relayAddBtn{min-height:38px}
+  #relayModal .relay-os-grid{grid-template-columns:1fr}
+  #relayModal .relay-os{padding:12px;min-height:56px}
+  #relayModal .relay-cmd{flex-direction:column;align-items:stretch}
+  #relayModal .relay-cmd .btn{min-height:38px;justify-content:center}
+  #relayModal #relayDownloadWin{width:100%;justify-content:center;min-height:40px}
+  #relayModal .relay-steps{margin-left:16px}
 }
 @media(max-width:360px){
   .main .metrics,#trafficModal .traffic-kpis,#trafficModal .stat-pair,#trafficModal .week-split{grid-template-columns:1fr}

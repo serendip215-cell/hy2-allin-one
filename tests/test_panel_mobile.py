@@ -13,16 +13,26 @@ def panel_html() -> str:
 
 def media_block(html: str, query: str) -> str:
     marker = f"@media({query}){{"
-    start = html.index(marker) + len(marker)
-    depth = 1
-    i = start
-    while i < len(html) and depth > 0:
-        if html[i] == "{":
-            depth += 1
-        elif html[i] == "}":
-            depth -= 1
-        i += 1
-    return html[start : i - 1]
+    blocks = []
+    pos = 0
+    while True:
+        idx = html.find(marker, pos)
+        if idx == -1:
+            break
+        start = idx + len(marker)
+        depth = 1
+        i = start
+        while i < len(html) and depth > 0:
+            if html[i] == "{":
+                depth += 1
+            elif html[i] == "}":
+                depth -= 1
+            i += 1
+        blocks.append(html[start : i - 1])
+        pos = i
+    if not blocks:
+        raise ValueError(f"media block not found: {query}")
+    return "\n".join(blocks)
 
 
 class MobileViewportAndSafeAreaTests(unittest.TestCase):
@@ -121,6 +131,12 @@ class MobileTouchTargetsAndModalsTests(unittest.TestCase):
         self.assertIn('"data-label":"合计"', site_fn)
         self.assertIn('"data-label":"次数"', site_fn)
         self.assertIn('"data-label":"占比"', site_fn)
+
+    def test_relay_ui_mobile_adaptation(self):
+        self.assertIn(".main .relay-meta{flex-direction:column;gap:4px}", self.block640)
+        self.assertIn("#relayModal .relay-os-grid{grid-template-columns:1fr}", self.block640)
+        self.assertIn("#relayModal .relay-cmd{flex-direction:column;align-items:stretch}", self.block640)
+        self.assertIn("#relayModal #relayDownloadWin{width:100%", self.block640)
 
 
 if __name__ == "__main__":

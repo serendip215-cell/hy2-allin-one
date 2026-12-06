@@ -2593,6 +2593,28 @@ def _platform_from_hwid(dev_os: str, dev_model: str, fallback: str) -> str:
     return fallback
 
 
+_UA_DEVICE_MODEL_RE = re.compile(
+    r"\b(?:(?:iPhone|iPad|iPod|Mac)\d+,\d+|Build/[A-Za-z0-9._-]+)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_device_model(ua: str) -> str:
+    """提取 UA 中的具体硬件型号标识（如 iphone18,3、mac15,6、build/xxx），无则返回空。"""
+    match = _UA_DEVICE_MODEL_RE.search(str(ua or "").strip())
+    return match.group(0).lower() if match else ""
+
+
+def _is_loopback_ip(ip: str) -> bool:
+    raw = str(ip or "").strip()
+    if not raw:
+        return False
+    try:
+        return ipaddress.ip_address(raw).is_loopback
+    except ValueError:
+        return False
+
+
 def _sub_entry_status(row: dict[str, Any]) -> str:
     """归一化订阅访问记录状态：ok（下发成功，占名额）/ blocked（被拒，不占）/ browser（未下发，不占）。"""
     status = str(row.get("status") or "").strip().lower()
@@ -2655,6 +2677,8 @@ def record_subscription_client(
         if not isinstance(rows, list):
             rows = []
 
+        dev_model = _extract_device_model(entry["ua"])
+
         def _same_device(row: dict[str, Any]) -> bool:
             row_status = _sub_entry_status(row)
             # 之前被拒的同一台设备后续成功导入时，顺便替掉旧的失败记录
@@ -2665,6 +2689,9 @@ def record_subscription_client(
                 return bool(row_hwid) and row_hwid == hwid
             if row_hwid:
                 return False
+            row_model = _extract_device_model(str(row.get("ua") or ""))
+            if dev_model and row_model:
+                return str(row.get("client") or "") == client_name and row_model == dev_model
             row_net = str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
             return (
                 str(row.get("client") or "") == client_name
@@ -2937,8 +2964,10 @@ def check_subscription_device_limit(
     user_agent: str,
     ip: str = "",
     headers: Any = None,
+    *,
+    server_ip: str = "",
 ) -> Optional[str]:
-    """校验订阅导入设备上限（方案 A）：有 X-HWID 优先按硬件指纹识别，否则按 (客户端, 平台, IP 网段)。"""
+    """校验订阅导入设备上限（方案 A）：有 X-HWID 优先按硬件指纹识别，其次匹配具体型号 UA / 本机代理续期，否则按 (客户端, 平台, IP 网段)。"""
     limit = user_max_sub_devices(info)
     if limit <= 0:
         return None
@@ -2946,7 +2975,10 @@ def check_subscription_device_limit(
     hwid_info = extract_subscription_hwid(headers)
     hwid = hwid_info["hwid"]
     platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
-    net_key = subscription_ip_key(ip)
+    dev_model = _extract_device_model(user_agent)
+    ip_clean = str(ip or "").strip()
+    via_self_proxy = bool(server_ip and ip_clean and ip_clean == str(server_ip).strip())
+    net_key = subscription_ip_key(ip_clean)
     existing = subscription_clients_for_user(username)
     for row in existing:
         row_hwid = str(row.get("hwid") or "").strip()
@@ -2956,18 +2988,21 @@ def check_subscription_device_limit(
             continue
         if row_hwid:
             continue
+        row_model = _extract_device_model(str(row.get("ua") or ""))
+        if dev_model and row_model:
+            if row.get("client") == client_name and row_model == dev_model:
+                return None
+            continue
         row_net = str(row.get("net") or "") or subscription_ip_key(str(row.get("ip") or ""))
-        if (
-            row.get("client") == client_name
-            and row.get("platform") == platform
-            and row_net == net_key
-        ):
-            return None
+        if row.get("client") == client_name and row.get("platform") == platform:
+            if row_net == net_key or via_self_proxy:
+                return None
     if len(existing) >= limit:
         return f"已达到允许导入设备上限（{limit} 台），请联系管理员调整上限或重置已记录设备"
     return None
 
 
+SUB_LIMIT_NOTIFY_COOLDOWN = 1800.0
 _ONLINE_OVER_LIMIT_LOCK = threading.Lock()
 _ONLINE_OVER_LIMIT_STATE: dict[str, tuple[float, float, int]] = {}
 ONLINE_LIMIT_MIN_HITS = 3
@@ -4199,8 +4234,9 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(raw_path.split("?", 1)[1] if "?" in raw_path else "")
             ua = self.headers.get("User-Agent", "")
             req_ip = client_ip(self)
+            pub_ip = str(env.get("PUBLIC_IP") or "").strip()
             limit_error = check_subscription_device_limit(
-                username, info, ua, req_ip, headers=self.headers
+                username, info, ua, req_ip, headers=self.headers, server_ip=pub_ip
             )
             if limit_error:
                 try:
@@ -4218,18 +4254,19 @@ class Handler(BaseHTTPRequestHandler):
                 hwid_info = extract_subscription_hwid(self.headers)
                 platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
                 dev_desc = f"{client_name} / {platform}" if platform else client_name
-                dedup_id = hwid_info["hwid"] or subscription_ip_key(req_ip)
+                dedup_id = hwid_info["hwid"] or dev_desc
                 print(
                     f"[hy2-aio] sub_limit blocked: user={username} dev={dev_desc} ip={req_ip}",
                     flush=True,
                 )
-                notify_event(
-                    "device_limit",
-                    f"sub_limit:{username}:{dev_desc}:{dedup_id}",
-                    "HY2 订阅导入被拒",
-                    f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc} · {req_ip}）拉取订阅。",
-                    cooldown=60.0,
-                )
+                if not _is_loopback_ip(req_ip):
+                    notify_event(
+                        "device_limit",
+                        f"sub_limit:{username}:{dedup_id}",
+                        "HY2 订阅导入被拒",
+                        f"用户 {username} 已达导入上限，已拦截新设备（{dev_desc} · {req_ip}）拉取订阅。",
+                        cooldown=SUB_LIMIT_NOTIFY_COOLDOWN,
+                    )
                 body_err = json.dumps({"ok": False, "error": limit_error}, ensure_ascii=False).encode("utf-8")
                 self.send_response(403)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -4257,7 +4294,17 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as error:
                     print(f"[hy2-aio] relay link inject failed: {error}", flush=True)
             try:
-                record_subscription_client(username, ua, req_ip, headers=self.headers, status="ok")
+                skip_self_proxy_record = False
+                if pub_ip and req_ip and req_ip == pub_ip:
+                    c_name, c_plat = parse_subscription_client(ua)
+                    h_info = extract_subscription_hwid(self.headers)
+                    c_plat = _platform_from_hwid(h_info["os"], h_info["model"], c_plat)
+                    skip_self_proxy_record = any(
+                        r.get("client") == c_name and r.get("platform") == c_plat
+                        for r in subscription_clients_for_user(username)
+                    )
+                if not skip_self_proxy_record:
+                    record_subscription_client(username, ua, req_ip, headers=self.headers, status="ok")
             except Exception:
                 pass
             # Clash traffic bar must match panel "整机套餐" (NIC counters), not per-user HY2.

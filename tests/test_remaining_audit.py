@@ -292,6 +292,7 @@ class Sha256SumsTests(unittest.TestCase):
         expected = []
         for path in (
             sorted((ROOT / "app").glob("*.py"))
+            + sorted((ROOT / "assets" / "relay").glob("home-relay-*"))
             + sorted((ROOT / "bin").glob("*.sh"))
             + sorted((ROOT / "lib").glob("*.sh"))
             + sorted((ROOT / "web").glob("*.html"))
@@ -299,7 +300,8 @@ class Sha256SumsTests(unittest.TestCase):
             expected.append(path.relative_to(ROOT).as_posix())
         self.assertEqual(expected, list(listed))
         for rel in expected:
-            data = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            raw = (ROOT / rel).read_bytes()
+            data = raw if rel.startswith("assets/relay/") else raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             digest = hashlib.sha256(data).hexdigest()
             self.assertEqual(listed[rel], digest, rel)
 

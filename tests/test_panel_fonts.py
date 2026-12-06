@@ -188,7 +188,7 @@ class FontDeliveryTests(unittest.TestCase):
         }
         for font in FontAssetsTests.EXPECTED:
             self.assertNotIn(font, names)
-            self.assertFalse(any("assets/" in n for n in names), "assets 不该出现在 SHA256SUMS")
+            self.assertFalse(any("assets/fonts/" in n for n in names), "字体文件不该出现在 SHA256SUMS")
 
 
 if __name__ == "__main__":
