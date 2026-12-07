@@ -804,7 +804,7 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       <div class="limit-group">
         <label for="relayIPv6Input">固定 IPv6（可选）</label>
         <input id="relayIPv6Input" class="input" type="text" placeholder="留空 = 自动检测">
-        <p class="hint">填家里固定不变的 IPv6（不要填临时地址）；留空则由代理机自动检测。改完需要重新生成安装文件。</p>
+        <p class="hint">填中转机固定不变的 IPv6（不要填临时地址）；留空则由程序自动检测。改完需要重新生成安装文件。</p>
       </div>
       <div class="limit-group">
         <label>分配给用户</label>
@@ -812,7 +812,7 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
       </div>
     </div>
     <div id="relayStepOS" hidden>
-      <p class="hint">选择中转电脑（家里那台）的系统，生成对应的安装文件。</p>
+      <p class="hint">选择中转电脑的系统，生成对应的安装文件。</p>
       <div class="relay-os-grid">
         <button id="relayOsWindows" class="relay-os" type="button">
           <strong>Windows</strong><span>下载一个 exe，双击运行</span>
@@ -1256,7 +1256,7 @@ function renderRelays(){
         el("span",{className:"hint",text:"最后上报："+(relay.last_seen?formatActive(relay.last_seen):"从未")})
       ),
       el("div",{className:"relay-meta"},
-        el("span",{},"家里 IPv6：",el("b",{text:relay.ipv6||"未上报"})),
+        el("span",{},"中转机 IPv6：",el("b",{text:relay.ipv6||"未上报"})),
         el("span",{},"监听端口：",el("b",{text:String(relay.listen_port||"-")})),
         el("span",{},"目标：",el("b",{text:relay.target||"-"})),
         el("span",{},"连接数：",el("b",{text:String(relay.connections||0)})),
