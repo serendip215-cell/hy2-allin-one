@@ -26,7 +26,8 @@ VPS（VLESS+Reality，默认 8443）
 
    ```bash
    ls -l /var/lib/hy2-aio/relay/
-   # 应该看到 home-relay-windows-amd64.exe 和 home-relay-linux-amd64
+   # 应该看到 home-relay-windows-amd64.exe、home-relay-linux-amd64
+   # 和 home-relay-linux-arm64
    ```
 
    新版本安装或 `hy2 upgrade` 时会自动放入；如果为空，先看本文最后的「在新 VPS 上部署整套服务」。
@@ -43,7 +44,7 @@ VPS（VLESS+Reality，默认 8443）
    - **名称**：例如 `home`。客户端里会显示成 `🏠 home`。
    - **固定 IPv6**：建议填写家里那个固定不变的地址，详见下一节；不知道就先留空。
    - **分配给用户**：勾选能看到这个节点的用户；不勾选 = 所有用户。
-3. 点「下一步」，选择中转电脑的系统（Windows / Linux）。
+3. 点「下一步」，选择中转电脑的系统（Windows / Linux / Linux ARM64 / OpenWrt）。
 4. 按页面给出的步骤部署。部署成功后，面板状态会从「等待接入」变成「在线」。
 
 一个用户可以被分配到多个中转；客户端订阅里会出现多个 `🏠 名称` 节点。
@@ -175,7 +176,50 @@ nc -6 -z -G 6 你的家里IPv6 443 && echo OK
 
 ---
 
-## 四、再加一台新电脑作为中转
+## 四、部署到 OpenWrt / ARM64 路由器
+
+适合 Netcore N30 Pro 这类 ARM64、ImmortalWrt/OpenWrt 路由器。面板部署页选 **Linux ARM64 / OpenWrt**，复制命令，在路由器的 SSH 里用 root 执行（不需要 `sudo`）：
+
+```bash
+curl -fsSL -H 'Authorization: Bearer <token>' \
+  'https://面板地址/s/relay/self-update?os=linux-arm64' -o /tmp/home-relay
+chmod +x /tmp/home-relay
+/tmp/home-relay install
+```
+
+`install` 会：
+
+- 检查内置配置；
+- 把程序复制到 `/usr/bin/home-relay-<名称>`；
+- 写入 procd 启动脚本 `/etc/init.d/home-relay-<名称>`；
+- 写入 LuCI 页面（`服务 → HomeRelay`）；
+- 设置开机启动并重启服务。
+
+装完后：
+
+1. 打开 LuCI → **服务 → HomeRelay**，能看到运行状态、监听地址、转发目标、公网 IPv6 和最近日志；可以启动、停止、重启。
+2. 日志也可以直接在 SSH 里看：
+
+   ```bash
+   logread -e home-relay
+   ```
+
+3. 卸载：
+
+   ```bash
+   /usr/bin/home-relay-<名称> uninstall
+   ```
+
+### 443 端口与防火墙
+
+- 中转固定监听 TCP 443。当前 LuCI 只监听 80 时不用改；如果 LuCI 的 HTTPS 也在 443，先把 uhttpd 的 HTTPS 端口改成 8443（LuCI → 网络 → uHTTPd，或改 `/etc/config/uhttpd` 后 `/etc/init.d/uhttpd restart`）。
+- 在 LuCI → 网络 → 防火墙 → 通信规则里放行 **WAN 入站 TCP 443**。IPv6 没有 NAT，不需要端口映射。
+- 如果装了 OpenClash/PassWall，确认路由器自身到 VPS:8443 的流量不被代理规则拦截；必要时在插件里把 VPS IP 设为直连。
+- 校园网/公司网暂时没有公网 IPv6 时，服务能启动，但外面连不进来；换到有 IPv6 的宽带后会自动检测并上报。校园网 Wi-Fi 有 IPv6 不代表路由器的 PPPoE 有线链路也有 IPv6，二者是不同接入方式。
+
+---
+
+## 五、再加一台新电脑作为中转
 
 步骤和第一台完全一样，只是在面板里**新建一个中转**（不要复用旧的）：
 
@@ -192,7 +236,7 @@ nc -6 -z -G 6 你的家里IPv6 443 && echo OK
 
 ---
 
-## 五、客户端导入
+## 六、客户端导入
 
 节点只会出现在**在线**且**分配给了该用户**的订阅里。
 
@@ -216,7 +260,7 @@ nc -6 -z -G 6 你的家里IPv6 443 && echo OK
 
 ---
 
-## 六、验证是否真的走中转
+## 七、验证是否真的走中转
 
 分两层看：**网站看到什么**、**学校/公司线路看到什么**。只访问 ip.sb 只能证明第一层。
 
@@ -327,7 +371,7 @@ sudo ss -tn '( sport = :8443 )'
 
 ---
 
-## 七、常见问题
+## 八、常见问题
 
 | 现象 | 可能原因 | 处理 |
 |---|---|---|
@@ -348,7 +392,7 @@ sudo ss -tn '( sport = :8443 )'
 
 ---
 
-## 八、安全与限制
+## 九、安全与限制
 
 - 中转是**透明**的，自身不做认证；安全边界仍然是 VPS 上的 VLESS UUID + Reality。别人扫到家里 443 也连不上代理。
 - 家里的 IPv6 和 443 会暴露在公网，扫描器会来敲，这是正常现象；没有密钥无法利用。
@@ -361,7 +405,7 @@ sudo ss -tn '( sport = :8443 )'
 
 ---
 
-## 九、在新 VPS 上部署整套服务
+## 十、在新 VPS 上部署整套服务
 
 如果要在另一台 VPS 从零部署（面板 + 中转功能），一条命令即可。
 
@@ -372,7 +416,7 @@ sudo ss -tn '( sport = :8443 )'
    sudo HY2_REPO=serendip215-cell/hy2-allin-one HY2_REPO_REF=main bash hy2.sh install
    ```
 
-   安装程序会同时把两个中转安装文件放到 `/var/lib/hy2-aio/relay/`，不需要再手动拷贝。完成后用 `hy2 panel` 查看面板地址和账号。
+   安装程序会同时把三个中转安装文件放到 `/var/lib/hy2-aio/relay/`，不需要再手动拷贝。完成后用 `hy2 panel` 查看面板地址和账号。
 
 2. 已装好的机器补装中转文件：
 
@@ -394,6 +438,7 @@ sudo ss -tn '( sport = :8443 )'
    sudo install -d -o root -g hy2-aio -m 0750 /var/lib/hy2-aio/relay
    sudo install -o root -g hy2-aio -m 0640 home-relay-windows-amd64.exe /var/lib/hy2-aio/relay/
    sudo install -o root -g hy2-aio -m 0640 home-relay-linux-amd64     /var/lib/hy2-aio/relay/
+   sudo install -o root -g hy2-aio -m 0640 home-relay-linux-arm64     /var/lib/hy2-aio/relay/
    sudo systemctl restart hy2-aio
    ```
 
@@ -409,7 +454,7 @@ sudo ss -tn '( sport = :8443 )'
 
 ---
 
-## 十、手动部署（不使用面板）
+## 十一、手动部署（不使用面板）
 
 面板部署是推荐方式。如果只想手动跑，也可以给程序一个外部配置文件：
 
@@ -434,9 +479,9 @@ sudo ss -tn '( sport = :8443 )'
 
 ---
 
-## 十一、变更与卸载
+## 十二、变更与卸载
 
 - **改固定 IPv6 / 名称 / 用户**：在面板「设置」里改；IPv6 改完后重新下载安装文件并替换。
-- **更新中转程序**：在面板「部署」页复制对应系统的命令，重新执行即可。Windows 会自动找到并替换正在运行的版本（必要时弹一次 UAC），Linux 会替换程序并重启服务。
-- **删除中转**：面板中转代理 → 删除；同时停止并删除中转电脑上的程序（Windows 结束进程，Linux `sudo home-relay-<名称> uninstall`）。
+- **更新中转程序**：在面板「部署」页复制对应系统的命令，重新执行即可。Windows 会自动找到并替换正在运行的版本（必要时弹一次 UAC），Linux 会替换程序并重启服务，OpenWrt 会更新 `/usr/bin` 下的程序和 procd 服务。
+- **删除中转**：面板中转代理 → 删除；同时停止并删除中转电脑上的程序（Windows 结束进程，Linux/OpenWrt `home-relay-<名称> uninstall`）。
 - **停止使用**：删除中转和对应节点即可；不影响 VPS 上原有的 HY2/VLESS 节点。

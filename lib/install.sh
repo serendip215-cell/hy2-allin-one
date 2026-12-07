@@ -482,8 +482,9 @@ install_relay_assets() {
   local relay_dir="/var/lib/hy2-aio/relay"
   local win_src="${src}/assets/relay/home-relay-windows-amd64.exe"
   local linux_src="${src}/assets/relay/home-relay-linux-amd64"
+  local arm_src="${src}/assets/relay/home-relay-linux-arm64"
 
-  if [ ! -f "$win_src" ] || [ ! -f "$linux_src" ]; then
+  if [ ! -f "$win_src" ] || [ ! -f "$linux_src" ] || [ ! -f "$arm_src" ]; then
     warn "未找到中转安装文件，跳过（面板中转功能将无法生成安装包）"
     return 0
   fi
@@ -491,5 +492,6 @@ install_relay_assets() {
   install -d -o root -g hy2-aio -m 0750 "$relay_dir"
   install -o root -g hy2-aio -m 0640 "$win_src" "${relay_dir}/home-relay-windows-amd64.exe"
   install -o root -g hy2-aio -m 0640 "$linux_src" "${relay_dir}/home-relay-linux-amd64"
+  install -o root -g hy2-aio -m 0640 "$arm_src" "${relay_dir}/home-relay-linux-arm64"
   log "已安装中转程序：${relay_dir}"
 }

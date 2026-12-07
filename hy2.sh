@@ -205,6 +205,7 @@ fetch_modules() {
     "app/rebuild_config.py"
     "app/rebuild_xray.py"
     "assets/relay/home-relay-linux-amd64"
+    "assets/relay/home-relay-linux-arm64"
     "assets/relay/home-relay-windows-amd64.exe"
   )
   # 面板字体与客户端图标（二进制，不进 SHA256SUMS——那份清单只登记 shell 模块）。
@@ -238,7 +239,7 @@ fetch_modules() {
     case "$f" in
       *.html) head -1 "$tmp" | grep -qiE '^<!doctype html|^<html' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
       *.exe)  head -c2 "$tmp" | grep -q '^MZ' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
-      *home-relay-linux-amd64) head -c4 "$tmp" | grep -q 'ELF' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
+      *home-relay-linux-amd64|*home-relay-linux-arm64) head -c4 "$tmp" | grep -q 'ELF' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
       *)      head -1 "$tmp" | grep -qE '^#!|^#' || { rm -f "$tmp" "$sums"; _bootstrap_die "模块内容校验失败：$f"; } ;;
     esac
     [ -s "$tmp" ] || { rm -f "$tmp" "$sums"; _bootstrap_die "模块为空：$f"; }

@@ -118,6 +118,13 @@ class RelayFeatureTests(unittest.TestCase):
         self.assertIn("-o /tmp/home-relay", linux)
         self.assertTrue(linux.endswith("sudo /tmp/home-relay install"))
 
+        linux_arm64 = commands["linux_arm64"]
+        self.assertIn("https://panel.example.com/s/relay/self-update?os=linux-arm64", linux_arm64)
+        self.assertIn("-H 'Authorization: Bearer relay-token'", linux_arm64)
+        self.assertIn("-o /tmp/home-relay", linux_arm64)
+        self.assertTrue(linux_arm64.endswith("&& /tmp/home-relay install"))
+        self.assertNotIn("sudo", linux_arm64)
+
     def test_update_commands_with_install_dir(self):
         commands = self.ns["relay_update_commands"](
             ENV, self.relay(), "D:\\home-relay"
@@ -128,6 +135,7 @@ class RelayFeatureTests(unittest.TestCase):
             )
         )
         self.assertNotIn("D:\\home-relay", commands["linux"])
+        self.assertNotIn("D:\\home-relay", commands["linux_arm64"])
 
     def test_normalize_windows_install_dir(self):
         normalize = self.ns["normalize_windows_install_dir"]
@@ -228,6 +236,44 @@ class RelayFeatureTests(unittest.TestCase):
             self.ns["Handler"].handle_relay_self_update(BadTokenHandler())
             self.assertEqual(401, captured["status"])
             self.assertEqual("token 无效", captured["payload"]["error"])
+        finally:
+            self.ns["RELAY_ASSETS_DIR"] = old_assets
+            self.ns["load_env"] = old_env_loader
+            self.ns["RELAYS_FILE"] = old_relays_file
+
+    def test_self_update_endpoint_openwrt_asset(self):
+        assets = Path(tempfile.mkdtemp())
+        (assets / "home-relay-linux-arm64").write_bytes(b"\x7fELF-fake-arm64")
+        old_assets = self.ns["RELAY_ASSETS_DIR"]
+        old_env_loader = self.ns["load_env"]
+        old_relays_file = self.ns["RELAYS_FILE"]
+        try:
+            self.ns["RELAY_ASSETS_DIR"] = assets
+            self.ns["RELAYS_FILE"] = Path(tempfile.mkdtemp()) / "relays.json"
+            self.ns["load_env"] = lambda: ENV
+            self.ns["save_relays"]([self.relay()])
+
+            captured = {}
+
+            class FakeHandler:
+                path = "/s/relay/self-update?os=linux-arm64"
+                headers = {"Authorization": "Bearer relay-token"}
+                command = "GET"
+
+                def require_rate_limit(self, *args, **kwargs):
+                    return True
+
+                def send_json(self, status, payload):
+                    captured["status"] = status
+                    captured["payload"] = payload
+
+                def send_binary_download(self, body, filename):
+                    captured["body"] = body
+                    captured["filename"] = filename
+
+            self.ns["Handler"].handle_relay_self_update(FakeHandler())
+            self.assertTrue(captured["body"].startswith(b"\x7fELF-fake-arm64"))
+            self.assertEqual("home-relay-home", captured["filename"])
         finally:
             self.ns["RELAY_ASSETS_DIR"] = old_assets
             self.ns["load_env"] = old_env_loader

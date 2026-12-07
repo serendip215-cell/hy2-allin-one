@@ -820,6 +820,9 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         <button id="relayOsLinux" class="relay-os" type="button">
           <strong>Linux</strong><span>一条命令安装成系统服务</span>
         </button>
+        <button id="relayOsArm64" class="relay-os" type="button">
+          <strong>Linux ARM64 / OpenWrt</strong><span>路由器/ARM64，一条命令安装</span>
+        </button>
       </div>
     </div>
     <div id="relayStepDeploy" hidden>
@@ -857,6 +860,19 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
           <li>开了防火墙要放行 443/tcp。ufw：<code>sudo ufw allow 443/tcp</code>；firewalld：<code>sudo firewall-cmd --permanent --add-port=443/tcp &amp;&amp; sudo firewall-cmd --reload</code></li>
           <li>路由器/光猫同样要允许 IPv6 入站 TCP 443。</li>
           <li>之后开机自动运行，日志用 <code>journalctl -u home-relay-&lt;名称&gt; -f</code> 查看。</li>
+        </ol>
+      </div>
+      <div id="relayDeployArm64" hidden>
+        <p class="hint">把下面命令粘贴到 OpenWrt 的 SSH 里执行（root；重新执行就是更新）：</p>
+        <div class="relay-cmd">
+          <code id="relayArm64Cmd"></code>
+          <button id="relayArm64Copy" class="btn" type="button">复制</button>
+        </div>
+        <ol class="relay-steps">
+          <li>命令会自动下载安装文件、装成 procd 服务并启动。</li>
+          <li>装完后在 LuCI 的 <b>服务 → HomeRelay</b> 里查看状态、启动/停止和日志。</li>
+          <li>路由器防火墙要允许 WAN 入站 TCP 443；如果 LuCI 占用了 443，先把 LuCI 的 HTTPS 端口改成 8443。</li>
+          <li>校园网没有 IPv6 时服务能启动，但外面连不进来；回家有 IPv6 后自动可用。</li>
         </ol>
       </div>
       <p id="relayDeployNote" class="hint" style="margin-top:10px"></p>
@@ -1322,11 +1338,14 @@ function resetRelayFlow(mode,relay){
   renderRelayUserList(relay&&Array.isArray(relay.users)?relay.users:[]);
   $("relayDeployWindows").hidden=true;
   $("relayDeployLinux").hidden=true;
+  $("relayDeployArm64").hidden=true;
   $("relayDeployNote").textContent="";
   $("relayWindowsCmd").textContent="";
   $("relayWindowsCmd").dataset.cmd="";
   $("relayLinuxCmd").textContent="";
   $("relayLinuxCmd").dataset.cmd="";
+  $("relayArm64Cmd").textContent="";
+  $("relayArm64Cmd").dataset.cmd="";
   $("relayInstallDir").value="";
   showRelayStep(mode==="deploy"?2:1);
   $("relayModal").classList.add("open");
@@ -1387,6 +1406,7 @@ async function renderRelayDeploy(){
   const os=relayFlow.os;
   $("relayDeployWindows").hidden=os!=="windows";
   $("relayDeployLinux").hidden=os!=="linux";
+  $("relayDeployArm64").hidden=os!=="linux-arm64";
   const pinnedDiff=relay.public_ipv6&&relay.ipv6&&relay.public_ipv6!==relay.ipv6;
   $("relayDeployNote").textContent=pinnedDiff
     ?"固定 IPv6 与最近上报的不一致：重新安装后才会生效。"
@@ -1395,10 +1415,13 @@ async function renderRelayDeploy(){
       :"");
   const winCmd=$("relayWindowsCmd");
   const linuxCmd=$("relayLinuxCmd");
+  const armCmd=$("relayArm64Cmd");
   winCmd.textContent="正在生成安装命令…";
   linuxCmd.textContent="正在生成安装命令…";
+  armCmd.textContent="正在生成安装命令…";
   winCmd.dataset.cmd="";
   linuxCmd.dataset.cmd="";
+  armCmd.dataset.cmd="";
   try{
     const installDir=os==="windows"?String($("relayInstallDir").value||"").trim():"";
     const data=await apiPost("api/relay/commands",{id:relay.id,install_dir:installDir});
@@ -1406,9 +1429,12 @@ async function renderRelayDeploy(){
     winCmd.dataset.cmd=data.windows||"";
     linuxCmd.textContent=data.linux||"";
     linuxCmd.dataset.cmd=data.linux||"";
+    armCmd.textContent=data.linux_arm64||"";
+    armCmd.dataset.cmd=data.linux_arm64||"";
   }catch(error){
     winCmd.textContent="生成失败："+error.message;
     linuxCmd.textContent="生成失败："+error.message;
+    armCmd.textContent="生成失败："+error.message;
   }
 }
 
@@ -1449,9 +1475,11 @@ $("relayBack").onclick=relayBack;
 $("relaySave").onclick=saveRelay;
 $("relayOsWindows").onclick=()=>chooseRelayOS("windows");
 $("relayOsLinux").onclick=()=>chooseRelayOS("linux");
+$("relayOsArm64").onclick=()=>chooseRelayOS("linux-arm64");
 $("relayDownloadWin").onclick=downloadRelayWindows;
 $("relayWindowsCopy").onclick=()=>copyRelayCommand("relayWindowsCmd");
 $("relayCopyCmd").onclick=()=>copyRelayCommand("relayLinuxCmd");
+$("relayArm64Copy").onclick=()=>copyRelayCommand("relayArm64Cmd");
 $("relayInstallDirApply").onclick=()=>{if(relayFlow.step===3&&relayFlow.os==="windows")renderRelayDeploy();};
 $("relayInstallDir").addEventListener("keydown",event=>{
   if(event.key==="Enter"&&relayFlow.step===3&&relayFlow.os==="windows"){event.preventDefault();renderRelayDeploy();}

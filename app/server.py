@@ -80,6 +80,7 @@ RELAY_ASSETS_DIR = Path(os.environ.get("RELAY_ASSETS_DIR", str(STATE_DIR / "rela
 RELAY_ASSET_FILES = {
     "windows": "home-relay-windows-amd64.exe",
     "linux": "home-relay-linux-amd64",
+    "linux-arm64": "home-relay-linux-arm64",
 }
 RELAY_EMBED_HEADER = b"HOMERELAY-CFG-V1"
 RELAY_EMBED_FOOTER = b"EOF-HOMERELAY-CFG"
@@ -835,8 +836,9 @@ def relay_update_commands(
     They download the configured installer to a temporary directory, then run
     its `install` subcommand. On Windows install finds the running relay and
     replaces it (one UAC prompt if the old one ran elevated); on Linux install
-    replaces the systemd binary and restarts the service. The same command
-    therefore covers first install and later updates.
+    replaces the systemd binary and restarts the service. On OpenWrt/ARM64 the
+    install writes a procd init script and a LuCI page under 服务 → HomeRelay.
+    The same command therefore covers first install and later updates.
 
     install_dir optionally pins the Windows program location, e.g. D:\\home-relay.
     It only changes the final install location; the temporary download stays in
@@ -859,7 +861,12 @@ def relay_update_commands(
         f"'{base}/s/relay/self-update?os=linux' -o /tmp/home-relay "
         "&& chmod +x /tmp/home-relay && sudo /tmp/home-relay install"
     )
-    return {"windows": windows, "linux": linux}
+    linux_arm64 = (
+        f"curl -fsSL -H 'Authorization: Bearer {token}' "
+        f"'{base}/s/relay/self-update?os=linux-arm64' -o /tmp/home-relay "
+        "&& chmod +x /tmp/home-relay && /tmp/home-relay install"
+    )
+    return {"windows": windows, "linux": linux, "linux_arm64": linux_arm64}
 
 
 def net_counters(iface: str) -> tuple[int, int]:
