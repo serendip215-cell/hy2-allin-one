@@ -387,6 +387,9 @@ PY
   fi
   systemctl start hy2-aio-reload-hysteria.path || true
   systemctl start hy2-aio-reload-xray.path || true
+  if ! hy2_is_off && hy2_has_enabled_user; then
+    systemctl restart hysteria-server.service || true
+  fi
   if ! xray_is_off && hy2_has_enabled_user; then
     restart_hy2_xray_or_die
   else

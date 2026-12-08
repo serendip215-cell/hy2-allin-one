@@ -14,7 +14,12 @@ for _cand in (
     if _cand and _cand not in sys.path and (Path(_cand) / "common.py").is_file():
         sys.path.insert(0, _cand)
 
-from common import read_env_file as read_env, truthy as _truthy, user_is_disabled
+from common import (
+    public_ip_is_ipv6,
+    read_env_file as read_env,
+    truthy as _truthy,
+    user_is_disabled,
+)
 
 ENV_FILE = Path(os.environ.get("HY2_ENV_FILE", "/etc/hy2-aio/config.env"))
 USERS_FILE = Path(os.environ.get("HY2_USERS_FILE", "/etc/hy2-aio/users.json"))
@@ -122,6 +127,16 @@ lines.extend([
     "  udpPorts: 443",
     "",
 ])
+
+if public_ip_is_ipv6(env):
+    lines.extend([
+        "outbounds:",
+        "  - name: direct",
+        "    type: direct",
+        "    direct:",
+        "      mode: 64",
+        "",
+    ])
 
 descriptor, temporary_name = tempfile.mkstemp(
     prefix=f".{OUT_FILE.name}.", suffix=".tmp", dir=OUT_FILE.parent

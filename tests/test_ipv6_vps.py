@@ -179,6 +179,58 @@ class XrayRebuildIPv6Tests(unittest.TestCase):
             ]
         )
         self.assertEqual("::", cfg_dual["inbounds"][0]["listen"])
+        self.assertEqual(
+            {"sockopt": {"domainStrategy": "UseIPv6v4"}},
+            cfg_v6["outbounds"][0].get("streamSettings"),
+        )
+        self.assertNotIn("streamSettings", cfg_v4["outbounds"][0])
+        self.assertNotIn("streamSettings", cfg_dual["outbounds"][0])
+
+    def test_rebuild_hysteria_config_sets_mode_64_for_ipv6_only_vps(self):
+        source = (ROOT / "app" / "rebuild_config.py").read_text(encoding="utf-8")
+
+        def run_cfg(env_lines: list[str]) -> str:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env_file = root / "config.env"
+                users_file = root / "users.json"
+                out_file = root / "config.yaml"
+                env_file.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+                users_file.write_text(
+                    json.dumps({"alice": {"password": "pw", "vless_id": USER_INFO["vless_id"]}}),
+                    encoding="utf-8",
+                )
+                keys = {
+                    "HY2_ENV_FILE": str(env_file),
+                    "HY2_USERS_FILE": str(users_file),
+                    "HY2_HYSTERIA_CONFIG": str(out_file),
+                }
+                prev = {k: os.environ.get(k) for k in keys}
+                os.environ.update(keys)
+                try:
+                    exec(compile(source, "rebuild_config.py", "exec"), {"__name__": "test_cfg_ipv6"})
+                finally:
+                    for k, v in prev.items():
+                        if v is None:
+                            os.environ.pop(k, None)
+                        else:
+                            os.environ[k] = v
+                return out_file.read_text(encoding="utf-8")
+
+        base = [
+            "HY2_PORT=8443",
+            "PANEL_PORT=443",
+            "STATS_PORT=9999",
+            "API_SECRET=sec",
+            "OBFS_ENABLED=true",
+            "OBFS_PASSWORD=obfspw",
+        ]
+        cfg_v6 = run_cfg(["PUBLIC_IP=2001:db8::1", *base])
+        self.assertIn("outbounds:\n  - name: direct\n    type: direct\n    direct:\n      mode: 64\n", cfg_v6)
+        cfg_v4 = run_cfg(["PUBLIC_IP=203.0.113.10", *base])
+        self.assertNotIn("outbounds:", cfg_v4)
+        cfg_dual = run_cfg(["PUBLIC_IP=203.0.113.10", "PUBLIC_IPV6=2001:db8::1", *base])
+        self.assertNotIn("outbounds:", cfg_dual)
 
 
 class SubscriptionIPv6Tests(unittest.TestCase):
@@ -538,6 +590,17 @@ caddyfile_has_legacy_hy2_site {rel}
                 pass
             site_addr = host if port == "443" else f"{host}:{port}"
             self.assertEqual(expected, site_addr)
+
+    def test_install_syncs_caddy_cert_after_test_https_and_repair_restarts_hysteria(self):
+        hy2_sh = (ROOT / "hy2.sh").read_text(encoding="utf-8")
+        test_idx = hy2_sh.index("test_https")
+        sync_idx = hy2_sh.index("if reuse_caddy_certificate", test_idx)
+        restart_idx = hy2_sh.index("systemctl restart hysteria-server.service", sync_idx)
+        self.assertLess(sync_idx, restart_idx)
+
+        backup_sh = (ROOT / "lib" / "backup.sh").read_text(encoding="utf-8")
+        repair_fn = backup_sh[backup_sh.index("repair_cmd()") :]
+        self.assertIn("if ! hy2_is_off && hy2_has_enabled_user; then\n    systemctl restart hysteria-server.service", repair_fn)
 
 
 if __name__ == "__main__":

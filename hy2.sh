@@ -1067,6 +1067,10 @@ EOF
 
   write_access_file
   test_https
+  # Caddy 刚签下 Let's Encrypt 证书后立即同步给 Hysteria 并重启，避免首装一直挂着自签证书
+  if reuse_caddy_certificate 2>/dev/null; then
+    systemctl restart hysteria-server.service || true
+  fi
 
   local port_suffix="" first_sub=""
   [ "${PANEL_PORT:-443}" != "443" ] && port_suffix=":${PANEL_PORT}"

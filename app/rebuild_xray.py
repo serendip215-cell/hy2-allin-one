@@ -15,6 +15,7 @@ for _cand in (
 
 from common import (
     has_ipv6,
+    public_ip_is_ipv6,
     read_env_file as read_env,
     reality_dest,
     resolve_xray_port,
@@ -61,6 +62,12 @@ for username, info in sorted(users.items()):
 if not clients:
     print("所有用户已禁用：未写入任何 VLESS 账号", file=sys.stderr)
 
+direct_outbound: dict = {"protocol": "freedom", "tag": "direct"}
+if public_ip_is_ipv6(env):
+    direct_outbound["streamSettings"] = {
+        "sockopt": {"domainStrategy": "UseIPv6v4"}
+    }
+
 config = {
     "log": {"loglevel": "warning"},
     "inbounds": [
@@ -90,7 +97,7 @@ config = {
             },
         }
     ],
-    "outbounds": [{"protocol": "freedom", "tag": "direct"}],
+    "outbounds": [direct_outbound],
 }
 
 descriptor, temporary_name = tempfile.mkstemp(
