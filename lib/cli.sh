@@ -453,8 +453,7 @@ menu_install_help() {
     return $?
   fi
   echo "新机安装请执行："
-  echo "  curl -fsSL https://raw.githubusercontent.com/keiraee/hy2-allin-one/v${SCRIPT_VERSION}/hy2.sh -o hy2.sh"
-  echo "  bash hy2.sh install"
+  echo "  curl -fsSL https://raw.githubusercontent.com/serendip215-cell/hy2-allin-one/main/hy2.sh -o hy2.sh && sudo bash hy2.sh install"
 }
 
 UPDATE_HINT=""
@@ -478,7 +477,7 @@ print_update_hint() {
 refresh_update_hint() {
   UPDATE_HINT=""
   local slug current latest now payload
-  slug="${HY2_REPO:-${REPO_SLUG:-keiraee/hy2-allin-one}}"
+  slug="${HY2_REPO:-${REPO_SLUG:-serendip215-cell/hy2-allin-one}}"
   current="$(normalize_hint_version "${AIO_VERSION:-${SCRIPT_VERSION:-}}")"
   [ -n "$current" ] || return 0
   now="$(date +%s)"

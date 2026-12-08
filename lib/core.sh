@@ -704,7 +704,7 @@ detect_public_ipv4() {
     "https://api.ipify.org" \
     "https://ipv4.icanhazip.com" \
     "https://ifconfig.me/ip"; do
-    ip="$(curl -4fsS --connect-timeout 5 --max-time 10 "$endpoint" 2>/dev/null | tr -d '[:space:]' || true)"
+    ip="$(curl -4fsS --connect-timeout 2 --max-time 3 "$endpoint" 2>/dev/null | tr -d '[:space:]' || true)"
     if python3 - "$ip" <<'PY' >/dev/null 2>&1
 import ipaddress, sys
 try:

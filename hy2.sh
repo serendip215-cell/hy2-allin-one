@@ -8,9 +8,9 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Pin remote installs to a release tag by default (override with HY2_REPO_REF=main for tip).
-DEFAULT_REPO_SLUG="keiraee/hy2-allin-one"
+DEFAULT_REPO_SLUG="serendip215-cell/hy2-allin-one"
 REPO_SLUG="${HY2_REPO:-$DEFAULT_REPO_SLUG}"
-REPO_REF="${HY2_REPO_REF:-v2.1.1}"
+REPO_REF="${HY2_REPO_REF:-main}"
 
 apply_repo_url() {
   if [ -n "${HY2_REPO_URL:-}" ]; then
@@ -88,7 +88,7 @@ _bootstrap_die() { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 # GitHub raw CDN can keep serving the previous main tree for a few minutes after push.
 # --retry 只对瞬时错误（超时/429/5xx）生效，404 等仍立即失败。
 _bootstrap_curl() {
-  curl -fsSL --retry 3 --retry-delay 2 \
+  curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 2 \
     -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' "$@"
 }
 
@@ -166,11 +166,19 @@ pin_github_raw_to_commit() {
     return 0
   fi
   REPO_TRACK="${REPO_TRACK:-$requested}"
-  payload="$(_bootstrap_curl "https://api.github.com/repos/${REPO_SLUG}/commits/${requested}")" \
-    || _bootstrap_die "无法解析 Git 引用 ${REPO_SLUG}@${requested}"
-  sha="$(printf '%s' "$payload" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha") or "")')" \
-    || _bootstrap_die "无法解析 commit（${REPO_SLUG}@${requested}）"
-  is_commit_sha "$sha" || _bootstrap_die "GitHub 返回的 sha 无效：${sha}"
+  if ! payload="$(_bootstrap_curl "https://api.github.com/repos/${REPO_SLUG}/commits/${requested}")"; then
+    _bootstrap_log "提示：GitHub API 暂不可用或被限流，直接拉取 ${REPO_SLUG}@${requested}"
+    REPO_REF="$requested"
+    apply_repo_url
+    return 0
+  fi
+  sha="$(printf '%s' "$payload" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha") or "")' 2>/dev/null || true)"
+  if ! is_commit_sha "$sha"; then
+    _bootstrap_log "提示：未拿到提交哈希，直接拉取 ${REPO_SLUG}@${requested}"
+    REPO_REF="$requested"
+    apply_repo_url
+    return 0
+  fi
   _bootstrap_log "钉住提交：${REPO_TRACK} → ${sha:0:12}"
   REPO_REF="$sha"
   apply_repo_url
@@ -329,8 +337,15 @@ load_installed_modules() {
 resolve_latest_repo_ref() {
   local tag payload
   REPO_SLUG="${HY2_REPO:-${REPO_SLUG:-$DEFAULT_REPO_SLUG}}"
-  payload="$(_bootstrap_curl "https://api.github.com/repos/${REPO_SLUG}/releases/latest")" \
-    || _bootstrap_die "无法获取 GitHub latest release（${REPO_SLUG}）"
+  if ! payload="$(_bootstrap_curl "https://api.github.com/repos/${REPO_SLUG}/releases/latest")"; then
+    if [ "$REPO_SLUG" = "$DEFAULT_REPO_SLUG" ]; then
+      _bootstrap_log "提示：未获取到 Release，回退跟踪 ${REPO_SLUG}@main"
+      REPO_REF="main"
+      apply_repo_url
+      return 0
+    fi
+    _bootstrap_die "无法获取 GitHub latest release（${REPO_SLUG}）"
+  fi
   tag="$(printf '%s' "$payload" | python3 -c 'import sys, json; print(json.load(sys.stdin)["tag_name"])')" \
     || _bootstrap_die "无法解析 latest release"
   [ -n "$tag" ] || _bootstrap_die "latest release 为空"
@@ -406,7 +421,7 @@ choose_module_source() {
   esac
 }
 
-parse_traffic_shorthand() {
+_try_parse_traffic_shorthand() {
   local raw="${1:-}" parsed unit value
   parsed="$(python3 - "$raw" <<'PYT' 2>/dev/null
 import re, sys
@@ -421,7 +436,7 @@ val, unit = m.group(1), (m.group(2) or "gb")
 unit = {"m": "mb", "g": "gb", "t": "tb"}.get(unit, unit)
 print(f"{unit}\t{val}")
 PYT
-)" || die "无效的套餐流量：${raw}（示例：500mb、100gb、1.5tb、unlimited）"
+)" || return 1
   unit="${parsed%%$'\t'*}"
   value="${parsed#*$'\t'}"
   if [ "$unit" = "unlimited" ]; then
@@ -433,6 +448,12 @@ PYT
     HY2_TOTAL_VALUE="$value"
     unset HY2_TOTAL_BYTES HY2_TOTAL_TB 2>/dev/null || true
   fi
+}
+
+parse_traffic_shorthand() {
+  local raw="${1:-}"
+  _try_parse_traffic_shorthand "$raw" \
+    || die "无效的套餐流量：${raw}（示例：500mb、100gb、1.5tb、unlimited）"
 }
 
 parse_install_args() {
@@ -820,7 +841,14 @@ install_stack() {
           fi
           ;;
         6)
-          HY2_NONINTERACTIVE=0 HY2_TOTAL_UNIT="" HY2_TOTAL_VALUE="" HY2_TOTAL_TB="" HY2_TOTAL_BYTES="" prompt_traffic_plan
+          read -r -p "套餐流量（如 200gb / 1.5tb / 500mb / unlimited，回车保持 ${TRAFFIC_PLAN_LABEL}）: " raw_input || raw_input=""
+          if [ -n "$raw_input" ]; then
+            if _try_parse_traffic_shorthand "$raw_input"; then
+              HY2_NONINTERACTIVE=1 prompt_traffic_plan
+            else
+              warn "无效的套餐流量：${raw_input}（示例：200gb、1.5tb、500mb、unlimited）"
+            fi
+          fi
           ;;
         7)
           if [ "$OBFS_ENABLED" = "true" ]; then
@@ -963,6 +991,9 @@ EOF
   if [ -n "${HY2_REPO:-}" ] || [ "${REPO_SLUG:-$DEFAULT_REPO_SLUG}" != "$DEFAULT_REPO_SLUG" ]; then
     printf 'HY2_REPO=%s\n' "${REPO_SLUG:-$HY2_REPO}" >> "$ENV_FILE"
   fi
+  case "${REPO_TRACK:-${REPO_REF:-}}" in
+    main) printf 'HY2_TRACK_REF=main\n' >> "$ENV_FILE" ;;
+  esac
   chown root:hy2-aio "$ENV_FILE"
   chmod 0640 "$ENV_FILE"
 
@@ -1245,7 +1276,7 @@ install 快捷参数：
   HY2_BACKUP_DAYS     备份保留天数，默认 14
   HY2_RATE_LIMIT_SUBSCRIPTION  订阅 /s/ 每 IP 每分钟次数，默认 30
   HY2_RATE_LIMIT_API  面板 API 每 IP 每分钟次数，默认 120
-  HY2_REPO            GitHub 仓库 slug，默认 keiraee/hy2-allin-one
+  HY2_REPO            GitHub 仓库 slug，默认 serendip215-cell/hy2-allin-one
   HY2_REPO_URL        模块下载地址（覆盖 raw 默认；fork 请优先用 HY2_REPO）
   HY2_REPO_REF        Git 分支/tag/commit；upgrade 空值=已记住的轨道或 latest
   HY2_YES             设为 1 跳过卸载确认

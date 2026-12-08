@@ -6,7 +6,7 @@ umask 077
 
 MODULES_DIR="/usr/local/lib/hy2-aio/modules"
 SCRIPT_DIR="$MODULES_DIR"
-DEFAULT_REPO_SLUG="keiraee/hy2-allin-one"
+DEFAULT_REPO_SLUG="serendip215-cell/hy2-allin-one"
 REPO_SLUG="${HY2_REPO:-$DEFAULT_REPO_SLUG}"
 
 # 自更新：先拉最新引导脚本再 repair，不依赖本机旧模块里的逻辑
@@ -28,10 +28,18 @@ if [ "${1:-}" = "upgrade" ]; then
   fi
   if [ -z "$ref" ] || [ "$ref" = "latest" ]; then
     persist="latest"
-    ref="$(curl -fsSL --retry 3 --retry-delay 2 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+    if ref="$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 2 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
       "https://api.github.com/repos/${REPO_SLUG}/releases/latest" \
-      | python3 -c 'import sys, json; print(json.load(sys.stdin)["tag_name"])')" \
-      || { printf '%s\n' "无法获取 latest release（${REPO_SLUG}）" >&2; exit 1; }
+      | python3 -c 'import sys, json; print(json.load(sys.stdin)["tag_name"])' 2>/dev/null)" && [ -n "$ref" ]; then
+      :
+    elif [ "$REPO_SLUG" = "$DEFAULT_REPO_SLUG" ]; then
+      printf '\033[1;36m[%s]\033[0m %s\n' "$(date '+%H:%M:%S')" "提示：未获取到 Release，回退跟踪 ${REPO_SLUG}@main"
+      ref="main"
+      persist="main"
+    else
+      printf '%s\n' "无法获取 latest release（${REPO_SLUG}）" >&2
+      exit 1
+    fi
   else
     persist="$ref"
   fi
@@ -77,15 +85,18 @@ if [ "${1:-}" = "upgrade" ]; then
       fetch_ref="$ref"
       remote_commit="$ref"
     else
-      sha="$(curl -fsSL --retry 3 --retry-delay 2 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+      if sha="$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 2 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
         "https://api.github.com/repos/${REPO_SLUG}/commits/${ref}" \
-        | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha") or "")')" \
-        || { printf '%s\n' "无法解析 Git 引用 ${REPO_SLUG}@${ref}" >&2; exit 1; }
-      printf '%s' "$sha" | grep -qiE '^[0-9a-f]{40}$' \
-        || { printf '%s\n' "GitHub 返回的 sha 无效：${sha}" >&2; exit 1; }
-      printf '\033[1;36m[%s]\033[0m %s\n' "$(date '+%H:%M:%S')" "钉住提交：${ref} → ${sha:0:12}"
-      fetch_ref="$sha"
-      remote_commit="$sha"
+        | python3 -c 'import sys, json; print(json.load(sys.stdin).get("sha") or "")' 2>/dev/null)" \
+        && printf '%s' "$sha" | grep -qiE '^[0-9a-f]{40}$'; then
+        printf '\033[1;36m[%s]\033[0m %s\n' "$(date '+%H:%M:%S')" "钉住提交：${ref} → ${sha:0:12}"
+        fetch_ref="$sha"
+        remote_commit="$sha"
+      else
+        printf '\033[1;36m[%s]\033[0m %s\n' "$(date '+%H:%M:%S')" "提示：GitHub API 暂不可用或被限流，直接拉取 ${REPO_SLUG}@${ref}"
+        fetch_ref="$ref"
+        remote_commit=""
+      fi
     fi
     raw_base="https://raw.githubusercontent.com/${REPO_SLUG}/${fetch_ref}"
     bootstrap_url="${raw_base}/hy2.sh"

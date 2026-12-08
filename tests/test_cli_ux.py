@@ -75,6 +75,23 @@ printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
             res.stdout.strip(),
         )
 
+    def test_default_repo_and_api_rate_limit_fallback(self):
+        script = """
+set -Eeuo pipefail
+source ./hy2.sh
+printf '%s|%s\n' "$REPO_SLUG" "$REPO_REF"
+_bootstrap_curl() { return 22; }
+pin_github_raw_to_commit
+printf 'URL=%s\n' "$REPO_URL"
+"""
+        res = run_bash(script)
+        self.assertEqual(0, res.returncode, res.stderr or res.stdout)
+        self.assertIn("serendip215-cell/hy2-allin-one|main", res.stdout)
+        self.assertIn(
+            "URL=https://raw.githubusercontent.com/serendip215-cell/hy2-allin-one/main",
+            res.stdout,
+        )
+
 
 class InteractiveMenuUxTests(unittest.TestCase):
     def test_show_menu_has_grouped_sequential_items_and_live_status(self):
