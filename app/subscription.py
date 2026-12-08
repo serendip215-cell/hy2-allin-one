@@ -24,11 +24,15 @@ for _cand in (
 from common import (
     client_insecure,
     country_code_to_flag,
+    format_url_host,
+    host_cidr,
     obfs_enabled,
     port_hop_interval,
     port_hop_ports,
     public_base_url,
+    public_ip_is_ipv6,
     reality_server_name,
+    secondary_ipv6,
     subscription_sni,
     xray_port,
 )
@@ -85,7 +89,14 @@ def flag_prefix(env: dict[str, str]) -> str:
     return flag + " " if flag else ""
 
 
-def direct_link(env: dict[str, str], username: str, password: str) -> str:
+def direct_link(
+    env: dict[str, str],
+    username: str,
+    password: str,
+    *,
+    server: Optional[str] = None,
+    name_suffix: str = "",
+) -> str:
     """单节点 HY2 直链。
 
     端口跳跃时不能把范围塞进 host:port —— "8443-9443" 不是合法 URI 端口，
@@ -124,8 +135,9 @@ def direct_link(env: dict[str, str], username: str, password: str) -> str:
     else:
         port = env.get("HY2_PORT", "443")
     query = urllib.parse.urlencode(query_items)
-    name = urllib.parse.quote(flag_prefix(env) + f"HY2-{username}", safe="")
-    return f"hysteria2://{auth}@{env['PUBLIC_IP']}:{port}/?{query}#{name}"
+    name = urllib.parse.quote(flag_prefix(env) + f"HY2-{username}{name_suffix}", safe="")
+    host = format_url_host(server if server is not None else env["PUBLIC_IP"])
+    return f"hysteria2://{auth}@{host}:{port}/?{query}#{name}"
 
 
 def new_vless_id() -> str:
@@ -196,6 +208,11 @@ PRIVATE_IPV4_CIDRS: tuple[str, ...] = (
     "192.168.0.0/16",
     "224.0.0.0/4",
 )
+PRIVATE_IPV6_CIDRS: tuple[str, ...] = (
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+)
 
 
 RULESET_FILES: dict[str, str] = {}
@@ -231,7 +248,14 @@ def ruleset_url(env: dict[str, str], filename: str, upstream: str) -> str:
     return _ruleset_upstream_url(upstream)
 
 
-def vless_link(env: dict[str, str], username: str, info: Optional[dict[str, Any]] = None) -> str:
+def vless_link(
+    env: dict[str, str],
+    username: str,
+    info: Optional[dict[str, Any]] = None,
+    *,
+    server: Optional[str] = None,
+    name_suffix: str = "",
+) -> str:
     payload = info if isinstance(info, dict) else {}
     vless_id = str(payload.get("vless_id") or "").strip()
     public_key = str(env.get("REALITY_PUBLIC_KEY") or "").strip()
@@ -250,8 +274,9 @@ def vless_link(env: dict[str, str], username: str, info: Optional[dict[str, Any]
             "type": "tcp",
         }
     )
-    name = urllib.parse.quote(flag_prefix(env) + VLESS_NODE_NAME, safe="")
-    return f"vless://{vless_id}@{env['PUBLIC_IP']}:{xray_port(env)}?{query}#{name}"
+    name = urllib.parse.quote(flag_prefix(env) + VLESS_NODE_NAME + name_suffix, safe="")
+    host = format_url_host(server if server is not None else env["PUBLIC_IP"])
+    return f"vless://{vless_id}@{host}:{xray_port(env)}?{query}#{name}"
 
 
 def direct_links(
@@ -270,6 +295,12 @@ def direct_links(
         lines.append(direct_link(env, username, password))
     if extra:
         lines.append(extra)
+    sec_v6 = secondary_ipv6(env)
+    if sec_v6:
+        if emit_hy2:
+            lines.append(direct_link(env, username, password, server=sec_v6, name_suffix="-IPv6"))
+        if extra:
+            lines.append(vless_link(env, username, info, server=sec_v6, name_suffix="-IPv6"))
     return "\n".join(lines)
 
 
@@ -358,13 +389,11 @@ def subscription_singbox(
     has_vless = bool(vless_enabled and vless_id and public_key and short_id)
     emit_hy2 = bool(hy2_enabled) or not has_vless
 
-    outbounds: list[dict[str, Any]] = []
-
-    if emit_hy2:
+    def _hy2_outbound(tag: str, server: str) -> dict[str, Any]:
         hy2: dict[str, Any] = {
             "type": "hysteria2",
-            "tag": tag_hy2,
-            "server": env["PUBLIC_IP"],
+            "tag": tag,
+            "server": server,
             "password": f"{username}:{password}",   # userpass 组合，不是裸密码
             "tls": {
                 "enabled": True,
@@ -384,29 +413,44 @@ def subscription_singbox(
         if mode.get("mode") == "brutal":
             hy2["up_mbps"] = int(float(mode["up_mbps"]))
             hy2["down_mbps"] = int(float(mode["down_mbps"]))
-        outbounds.append(hy2)
+        return hy2
+
+    def _vless_outbound(tag: str, server: str) -> dict[str, Any]:
+        return {
+            "type": "vless",
+            "tag": tag,
+            "server": server,
+            "server_port": int(xray_port(env)),
+            "uuid": vless_id,
+            "flow": "xtls-rprx-vision",
+            "tls": {
+                "enabled": True,
+                "server_name": reality_server_name(env),
+                "utls": {"enabled": True, "fingerprint": "chrome"},
+                "reality": {
+                    "enabled": True,
+                    "public_key": public_key,
+                    "short_id": short_id,
+                },
+            },
+        }
+
+    outbounds: list[dict[str, Any]] = []
+    sec_v6 = secondary_ipv6(env)
+
+    if emit_hy2:
+        outbounds.append(_hy2_outbound(tag_hy2, env["PUBLIC_IP"]))
 
     if has_vless:
-        outbounds.append(
-            {
-                "type": "vless",
-                "tag": flag_prefix(env) + VLESS_NODE_NAME,
-                "server": env["PUBLIC_IP"],
-                "server_port": int(xray_port(env)),
-                "uuid": vless_id,
-                "flow": "xtls-rprx-vision",
-                "tls": {
-                    "enabled": True,
-                    "server_name": reality_server_name(env),
-                    "utls": {"enabled": True, "fingerprint": "chrome"},
-                    "reality": {
-                        "enabled": True,
-                        "public_key": public_key,
-                        "short_id": short_id,
-                    },
-                },
-            }
-        )
+        outbounds.append(_vless_outbound(flag_prefix(env) + VLESS_NODE_NAME, env["PUBLIC_IP"]))
+
+    if sec_v6:
+        if emit_hy2:
+            outbounds.append(_hy2_outbound(f"{tag_hy2}-IPv6", sec_v6))
+        if has_vless:
+            outbounds.append(
+                _vless_outbound(flag_prefix(env) + f"{VLESS_NODE_NAME}-IPv6", sec_v6)
+            )
 
     tags = [item["tag"] for item in outbounds]
     outbounds.append({"type": "selector", "tag": "proxy", "outbounds": tags, "default": tags[0]})
@@ -426,10 +470,17 @@ def subscription_singbox(
             item["download_detour"] = "direct"
         return item
 
+    pure_v6 = public_ip_is_ipv6(env)
+    enable_v6 = pure_v6 or bool(sec_v6)
+    exclude_cidrs = [host_cidr(env["PUBLIC_IP"]) or f"{env['PUBLIC_IP']}/32"]
+    if sec_v6:
+        exclude_cidrs.append(host_cidr(sec_v6))
+    remote_primary = "2606:4700:4700::1111" if pure_v6 else "1.1.1.1"
+    remote_secondary = "2001:4860:4860::8888" if pure_v6 else "8.8.8.8"
     if is_112_plus:
         dns_servers: list[dict[str, Any]] = [
-            {"type": "https", "tag": "remote", "server": "1.1.1.1", "detour": "proxy"},
-            {"type": "https", "tag": "remote-alt", "server": "8.8.8.8", "detour": "proxy"},
+            {"type": "https", "tag": "remote", "server": remote_primary, "detour": "proxy"},
+            {"type": "https", "tag": "remote-alt", "server": remote_secondary, "detour": "proxy"},
             {"type": "local", "tag": "local"},
         ]
         dns_rules: list[dict[str, Any]] = [
@@ -439,8 +490,8 @@ def subscription_singbox(
         ]
     else:
         dns_servers = [
-            {"tag": "remote", "address": "https://1.1.1.1/dns-query", "detour": "proxy"},
-            {"tag": "remote-alt", "address": "https://8.8.8.8/dns-query", "detour": "proxy"},
+            {"tag": "remote", "address": f"https://{format_url_host(remote_primary)}/dns-query", "detour": "proxy"},
+            {"tag": "remote-alt", "address": f"https://{format_url_host(remote_secondary)}/dns-query", "detour": "proxy"},
             {"tag": "local", "address": "local"},
         ]
         dns_rules = [
@@ -482,11 +533,12 @@ def subscription_singbox(
     if is_114_plus:
         # sing-box 1.14+ 专用顶层 http_clients（低于 1.14 出现未知字段会直接启动失败）
         config["http_clients"] = [{"tag": "dl-direct"}]
+    dns_strategy = "prefer_ipv6" if pure_v6 else ("prefer_ipv4" if sec_v6 else "ipv4_only")
     config.update(
         {
             "dns": {
                 "servers": dns_servers,
-                "strategy": "ipv4_only",
+                "strategy": dns_strategy,
                 "rules": dns_rules,
                 "final": "remote",
             },
@@ -495,10 +547,10 @@ def subscription_singbox(
                     "type": "tun",
                     "tag": "tun-in",
                     "stack": "mixed",
-                    "address": ["172.19.0.1/30"],
+                    "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"] if enable_v6 else ["172.19.0.1/30"],
                     "auto_route": True,
                     "strict_route": True,
-                    "route_exclude_address": [f"{env['PUBLIC_IP']}/32"],
+                    "route_exclude_address": exclude_cidrs,
                     "mtu": 1400,
                 }
             ],
@@ -645,14 +697,11 @@ def subscription_yaml(
     has_vless = bool(vless_enabled and vless_id and public_key and short_id)
     emit_hy2 = bool(hy2_enabled) or not has_vless
 
-    hy2_block = ""
-    hy2_group = ""
-    if emit_hy2:
-        hy2_group = f"      - {node}\n"
-        hy2_block = (
-            f"  - name: {node}\n"
+    def _hy2_yaml_block(name_quoted: str, server: str) -> str:
+        return (
+            f"  - name: {name_quoted}\n"
             "    type: hysteria2\n"
-            f"    server: {q(env['PUBLIC_IP'])}\n"
+            f"    server: {q(server)}\n"
             f"    port: {env.get('HY2_PORT', '443')}\n"
             f"{rate_lines}"
             f"    password: {q(username + ':' + password)}\n"
@@ -663,13 +712,11 @@ def subscription_yaml(
             "    keepalive: 5s\n"
         )
 
-    if has_vless:
-        vless_name = q(flag_prefix(env) + VLESS_NODE_NAME)
-        vless_group = f"      - {vless_name}\n"
-        vless_block = (
-            f"  - name: {vless_name}\n"
+    def _vless_yaml_block(name_quoted: str, server: str) -> str:
+        return (
+            f"  - name: {name_quoted}\n"
             "    type: vless\n"
-            f"    server: {q(env['PUBLIC_IP'])}\n"
+            f"    server: {q(server)}\n"
             f"    port: {xray_port(env)}\n"
             f"    uuid: {q(vless_id)}\n"
             "    network: tcp\n"
@@ -682,6 +729,28 @@ def subscription_yaml(
             f"      public-key: {q(public_key)}\n"
             f"      short-id: {q(short_id)}\n"
         )
+
+    sec_v6 = secondary_ipv6(env)
+    hy2_block = ""
+    hy2_group = ""
+    if emit_hy2:
+        hy2_group = f"      - {node}\n"
+        hy2_block = _hy2_yaml_block(node, env["PUBLIC_IP"])
+
+    if has_vless:
+        vless_name = q(flag_prefix(env) + VLESS_NODE_NAME)
+        vless_group = f"      - {vless_name}\n"
+        vless_block = _vless_yaml_block(vless_name, env["PUBLIC_IP"])
+
+    if sec_v6:
+        if emit_hy2:
+            node_v6 = q(flag_prefix(env) + "HY2-" + username + "-IPv6")
+            hy2_group += f"      - {node_v6}\n"
+            hy2_block += _hy2_yaml_block(node_v6, sec_v6)
+        if has_vless:
+            vless_name_v6 = q(flag_prefix(env) + VLESS_NODE_NAME + "-IPv6")
+            vless_group += f"      - {vless_name_v6}\n"
+            vless_block += _vless_yaml_block(vless_name_v6, sec_v6)
     provider_blocks = []
     for rs in ROUTING_RULESETS:
         url = ruleset_url(env, rs["mrs_file"], rs["mrs_upstream"])
@@ -698,15 +767,27 @@ def subscription_yaml(
     custom_direct_rules = "\n".join(
         f"  - DOMAIN-SUFFIX,{suffix},DIRECT" for suffix in CUSTOM_DIRECT_SUFFIXES
     )
-    private_cidr_rules = "\n".join(
+    pure_v6 = public_ip_is_ipv6(env)
+    enable_v6 = pure_v6 or bool(sec_v6)
+    exclude_cidrs = [host_cidr(env["PUBLIC_IP"]) or f"{env['PUBLIC_IP']}/32"]
+    if sec_v6:
+        exclude_cidrs.append(host_cidr(sec_v6))
+    route_exclude_yaml = "\n".join(f"    - {q(cidr)}" for cidr in exclude_cidrs)
+    ipv6_flag = "true" if enable_v6 else "false"
+    private_cidr_lines = [
         f"  - IP-CIDR,{cidr},DIRECT,no-resolve" for cidr in PRIVATE_IPV4_CIDRS
-    )
+    ]
+    if enable_v6:
+        private_cidr_lines.extend(
+            f"  - IP-CIDR6,{cidr},DIRECT,no-resolve" for cidr in PRIVATE_IPV6_CIDRS
+        )
+    private_cidr_rules = "\n".join(private_cidr_lines)
 
     content = f"""mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
-ipv6: false
+ipv6: {ipv6_flag}
 
 tun:
   enable: true
@@ -715,7 +796,7 @@ tun:
   auto-detect-interface: true
   strict-route: true
   route-exclude-address:
-    - {q(env["PUBLIC_IP"] + "/32")}
+{route_exclude_yaml}
   dns-hijack:
     - any:53
     - tcp://any:53
@@ -739,7 +820,7 @@ sniffer:
 
 dns:
   enable: true
-  ipv6: false
+  ipv6: {ipv6_flag}
   respect-rules: false
   default-nameserver:
     - 223.5.5.5
@@ -760,8 +841,8 @@ dns:
     - "rule-set:geosite-private"
     - "rule-set:geosite-cn"
   nameserver:
-    - https://1.1.1.1/dns-query#PROXY
-    - https://8.8.8.8/dns-query#PROXY
+    - https://{"[2606:4700:4700::1111]" if pure_v6 else "1.1.1.1"}/dns-query#PROXY
+    - https://{"[2001:4860:4860::8888]" if pure_v6 else "8.8.8.8"}/dns-query#PROXY
   nameserver-policy:
     "+.lan":
       - system

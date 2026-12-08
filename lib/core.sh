@@ -721,8 +721,56 @@ PY
   return 1
 }
 
+detect_public_ipv6() {
+  local ip="" endpoint
+  for endpoint in \
+    "https://api64.ipify.org" \
+    "https://ipv6.icanhazip.com" \
+    "https://ifconfig.me/ip"; do
+    ip="$(curl -6fsS --connect-timeout 5 --max-time 10 "$endpoint" 2>/dev/null | tr -d '[:space:]' || true)"
+    if ip="$(python3 - "$ip" <<'PY' 2>/dev/null
+import ipaddress, sys
+try:
+    value = ipaddress.ip_address(sys.argv[1])
+    assert value.version == 6 and value.is_global and not value.is_private
+    assert not value.is_loopback and not value.is_link_local and not value.is_unspecified
+    print(value)
+except Exception:
+    raise SystemExit(1)
+PY
+)"; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  done
+  return 1
+}
+
+detect_public_ip() {
+  detect_public_ipv4 || detect_public_ipv6 || return 1
+}
+
+url_host() {
+  local host="${1:-}"
+  case "$host" in
+    \[*\])
+      host="${host#\[}"
+      host="${host%\]}"
+      ;;
+  esac
+  case "$host" in
+    *:*) printf '[%s]' "$host" ;;
+    *) printf '%s' "$host" ;;
+  esac
+}
+
 detect_iface() {
-  ip -4 route show default 2>/dev/null | awk 'NR==1 {print $5}'
+  local iface=""
+  iface="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)"
+  if [ -z "$iface" ]; then
+    iface="$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)"
+  fi
+  printf '%s' "$iface"
 }
 
 prompt_value() {

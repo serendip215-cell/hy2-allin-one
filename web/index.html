@@ -806,6 +806,15 @@ th.sortable.active::after{content:attr(data-dir);margin-left:4px;font-size:10px}
         <input id="relayIPv6Input" class="input" type="text" placeholder="留空 = 自动检测">
         <p class="hint">填中转机固定不变的 IPv6（不要填临时地址）；留空则由程序自动检测。改完需要重新生成安装文件。</p>
       </div>
+      <div id="relayTargetVersionGroup" class="limit-group" hidden>
+        <label for="relayTargetVersionSelect">转发到 VPS 协议</label>
+        <select id="relayTargetVersionSelect" class="input">
+          <option value="auto">自动（跟随 VPS 主 IP）</option>
+          <option value="ipv4">IPv4</option>
+          <option value="ipv6">IPv6</option>
+        </select>
+        <p class="hint">双栈 VPS 可选择中转机连往 VPS 的 IPv4 或 IPv6；改完需重新部署安装文件。</p>
+      </div>
       <div class="limit-group">
         <label>分配给用户</label>
         <div id="relayUserList" class="relay-user-list"></div>
@@ -1228,6 +1237,7 @@ let toastTimer=null, openMenu=null, noteUser="";
 let mutateBusy=false;
 let userList=[], liveList=[], siteList=[];
 let relayList=[];
+let relayServerIPv6="";
 let userSort={key:"username",dir:1};
 let liveSort={key:"total",dir:-1};
 let siteSort={key:"total",dir:-1};
@@ -1282,6 +1292,7 @@ async function loadRelays(){
     if(!response.ok)throw new Error("HTTP "+response.status);
     const data=await response.json();
     relayList=Array.isArray(data.relays)?data.relays:[];
+    relayServerIPv6=String(data.server_ipv6||"").trim();
     renderRelays();
   }catch(error){
     const root=$("relayList");
@@ -1335,6 +1346,9 @@ function resetRelayFlow(mode,relay){
   $("relayNameInput").disabled=mode!=="add";
   $("relayIPv6Input").value=relay?(relay.public_ipv6||""):"";
   $("relayIPv6Input").disabled=mode==="deploy";
+  $("relayTargetVersionGroup").hidden=!relayServerIPv6;
+  $("relayTargetVersionSelect").value=(relay&&relay.target_ip_version)||"auto";
+  $("relayTargetVersionSelect").disabled=mode==="deploy";
   renderRelayUserList(relay&&Array.isArray(relay.users)?relay.users:[]);
   $("relayDeployWindows").hidden=true;
   $("relayDeployLinux").hidden=true;
@@ -1370,6 +1384,9 @@ function readRelayUsers(){
 function readRelayIPv6(){
   return String($("relayIPv6Input").value||"").trim();
 }
+function readRelayTargetVersion(){
+  return String($("relayTargetVersionSelect").value||"auto").trim()||"auto";
+}
 
 function relayNext(){
   if(relayFlow.step!==1)return;
@@ -1388,7 +1405,7 @@ async function chooseRelayOS(os){
   relayFlow.os=os;
   try{
     if(!relayFlow.relay){
-      const result=await apiPost("api/relay/add",{name:relayFlow.name,users:relayFlow.users,public_ipv6:readRelayIPv6()});
+      const result=await apiPost("api/relay/add",{name:relayFlow.name,users:relayFlow.users,public_ipv6:readRelayIPv6(),target_ip_version:readRelayTargetVersion()});
       relayFlow.relay=result.relay||{};
       await loadRelays();
     }
@@ -1461,7 +1478,7 @@ async function saveRelay(){
   if(!relayEditId)return;
   const users=readRelayUsers();
   try{
-    await apiPost("api/relay/settings",{id:relayEditId,public_ipv6:readRelayIPv6()});
+    await apiPost("api/relay/settings",{id:relayEditId,public_ipv6:readRelayIPv6(),target_ip_version:readRelayTargetVersion()});
     await apiPost("api/relay/users",{id:relayEditId,users});
     toast("已保存");
     closeRelayModal();

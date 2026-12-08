@@ -17,11 +17,13 @@ for _cand in (
 from common import (
     client_insecure,
     country_code_to_flag,
+    format_url_host,
     obfs_enabled,
     port_hop_ports,
     public_base_url,
     read_env_file,
     reality_server_name,
+    secondary_ipv6,
     subscription_sni,
     user_is_disabled as is_disabled,
     xray_port as resolve_xray_port_str,
@@ -73,12 +75,17 @@ def mode_label(value):
     return f"Brutal 上传 {up:g} / 下载 {down:g} Mbps"
 
 base = public_base_url(env)
+sec_v6 = secondary_ipv6(env)
 obfs_label = "salamander（开）" if obfs_enabled(env) else "关"
 lines = [
     "HY2 AIO 访问资料",
     "=" * 64,
     f"版本：{env.get('AIO_VERSION', '')}",
     f"服务器：{env['PUBLIC_IP']}",
+]
+if sec_v6:
+    lines.append(f"服务器 IPv6：{sec_v6}")
+lines.extend([
     f"HY2 端口：{HOP_PORTS or env.get('HY2_PORT', '443')}/UDP" + ("（端口跳跃）" if HOP_PORTS else ""),
     f"VLESS 端口：{resolve_xray_port_str(env)}/TCP",
     f"混淆：{obfs_label}",
@@ -87,7 +94,7 @@ lines = [
     f"面板密码：{env['PANEL_PASS']}",
     f"套餐总量：{'无限流量' if env.get('TOTAL_BYTES') == '0' else str(env.get('TOTAL_BYTES', '')) + ' 字节'}",
     "",
-]
+])
 
 for username, info in sorted(users.items()):
     password = str(info["password"])
@@ -114,7 +121,8 @@ for username, info in sorted(users.items()):
     else:
         hy2_port = env.get("HY2_PORT", "443")
     query = urllib.parse.urlencode(query_items)
-    direct = f"hysteria2://{auth}@{env['PUBLIC_IP']}:{hy2_port}/?{query}#{node}"
+    url_host_str = format_url_host(env["PUBLIC_IP"])
+    direct = f"hysteria2://{auth}@{url_host_str}:{hy2_port}/?{query}#{node}"
     xray_port_val = resolve_xray_port_str(env)
     vless_id = str(info.get("vless_id") or "").strip()
     public_key = str(env.get("REALITY_PUBLIC_KEY") or "").strip()
@@ -135,7 +143,7 @@ for username, info in sorted(users.items()):
             }
         )
         vless_name = urllib.parse.quote(f"{FLAG}hy2超时备用临时节点", safe="")
-        vless = f"vless://{vless_id}@{env['PUBLIC_IP']}:{xray_port_val}?{vless_query}#{vless_name}"
+        vless = f"vless://{vless_id}@{url_host_str}:{xray_port_val}?{vless_query}#{vless_name}"
     access_lines = [
         f"【{username}】",
         f"用户名：{username}",
@@ -154,6 +162,15 @@ for username, info in sorted(users.items()):
     ]
     if vless:
         access_lines.append(f"  VLESS：{vless}")
+    if sec_v6:
+        v6_host = format_url_host(sec_v6)
+        node_v6 = urllib.parse.quote(f"{FLAG}HY2-{username}-IPv6", safe="")
+        direct_v6 = f"hysteria2://{auth}@{v6_host}:{hy2_port}/?{query}#{node_v6}"
+        access_lines.append(f"  HY2 (IPv6)：{direct_v6}")
+        if vless:
+            vless_name_v6 = urllib.parse.quote(f"{FLAG}hy2超时备用临时节点-IPv6", safe="")
+            vless_v6 = f"vless://{vless_id}@{v6_host}:{xray_port_val}?{vless_query}#{vless_name_v6}"
+            access_lines.append(f"  VLESS (IPv6)：{vless_v6}")
     access_lines.append("")
     lines.extend(access_lines)
 

@@ -44,6 +44,8 @@ from common import (
     client_insecure,
     counter_delta,
     country_code_to_flag,
+    format_host_port,
+    normalize_ip,
     obfs_enabled,
     port_hop_enabled,
     port_hop_interval,
@@ -52,6 +54,8 @@ from common import (
     read_env_file,
     reality_dest,
     reality_server_name,
+    secondary_ipv6,
+    server_public_ips,
     subscription_sni,
     user_is_disabled,
     xray_port,
@@ -490,6 +494,23 @@ def normalize_relay_users(value: Any, known_users: set[str]) -> list[str]:
     return out
 
 
+def normalize_relay_target_ip_version(value: Any) -> str:
+    """Validate optional target IP version for dual-stack VPSes: auto, ipv4, or ipv6."""
+    raw = str(value or "").strip().lower()
+    if not raw or raw == "auto":
+        return "auto"
+    if raw in ("ipv4", "ipv6"):
+        return raw
+    raise ValueError("中转目标协议只能是 auto、ipv4 或 ipv6")
+
+
+def _relay_target_ip_version_safe(relay: dict[str, Any]) -> str:
+    try:
+        return normalize_relay_target_ip_version(relay.get("target_ip_version"))
+    except ValueError:
+        return "auto"
+
+
 def relay_public(relay: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": relay.get("id"),
@@ -505,6 +526,7 @@ def relay_public(relay: dict[str, Any]) -> dict[str, Any]:
         "node_name": relay_node_name(relay),
         "users": relay_users(relay),
         "public_ipv6": str(relay.get("public_ipv6") or ""),
+        "target_ip_version": _relay_target_ip_version_safe(relay),
     }
 
 
@@ -731,7 +753,10 @@ def relay_installer_config(env: dict[str, str], relay: dict[str, Any]) -> dict[s
     machine receives exactly one file and no editable config.
     """
     port = xray_port(env)
-    target = f"{str(env.get('PUBLIC_IP') or '').strip()}:{port}"
+    mode = _relay_target_ip_version_safe(relay)
+    sec_v6 = secondary_ipv6(env)
+    target_host = sec_v6 if (mode == "ipv6" and sec_v6) else str(env.get("PUBLIC_IP") or "").strip()
+    target = format_host_port(target_host, port)
     return {
         "listen": ":443",
         "target": target,
@@ -1499,6 +1524,7 @@ def collect(run_backup: bool = True) -> dict[str, Any]:
             "errors": errors,
             "server": {
                 "ip": env["PUBLIC_IP"],
+                "ipv6": secondary_ipv6(env),
                 "domain": env["DOMAIN"],
                 "hostname": socket.gethostname(),
                 "interface": iface,
@@ -2973,6 +2999,7 @@ def check_subscription_device_limit(
     headers: Any = None,
     *,
     server_ip: str = "",
+    server_ips: Optional[list[str]] = None,
 ) -> Optional[str]:
     """校验订阅导入设备上限（方案 A）：有 X-HWID 优先按硬件指纹识别，其次匹配具体型号 UA / 本机代理续期，否则按 (客户端, 平台, IP 网段)。"""
     limit = user_max_sub_devices(info)
@@ -2983,8 +3010,13 @@ def check_subscription_device_limit(
     hwid = hwid_info["hwid"]
     platform = _platform_from_hwid(hwid_info["os"], hwid_info["model"], platform)
     dev_model = _extract_device_model(user_agent)
-    ip_clean = str(ip or "").strip()
-    via_self_proxy = bool(server_ip and ip_clean and ip_clean == str(server_ip).strip())
+    ip_clean = normalize_ip(str(ip or ""))
+    known_server_ips: set[str] = set()
+    for cand in [server_ip, *(server_ips or [])]:
+        norm = normalize_ip(str(cand or ""))
+        if norm:
+            known_server_ips.add(norm)
+    via_self_proxy = bool(ip_clean and ip_clean in known_server_ips)
     net_key = subscription_ip_key(ip_clean)
     existing = subscription_clients_for_user(username)
     for row in existing:
@@ -4241,9 +4273,9 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(raw_path.split("?", 1)[1] if "?" in raw_path else "")
             ua = self.headers.get("User-Agent", "")
             req_ip = client_ip(self)
-            pub_ip = str(env.get("PUBLIC_IP") or "").strip()
+            pub_ips = server_public_ips(env)
             limit_error = check_subscription_device_limit(
-                username, info, ua, req_ip, headers=self.headers, server_ip=pub_ip
+                username, info, ua, req_ip, headers=self.headers, server_ips=pub_ips
             )
             if limit_error:
                 try:
@@ -4302,7 +4334,8 @@ class Handler(BaseHTTPRequestHandler):
                     print(f"[hy2-aio] relay link inject failed: {error}", flush=True)
             try:
                 skip_self_proxy_record = False
-                if pub_ip and req_ip and req_ip == pub_ip:
+                req_ip_norm = normalize_ip(req_ip)
+                if req_ip_norm and req_ip_norm in pub_ips:
                     c_name, c_plat = parse_subscription_client(ua)
                     h_info = extract_subscription_hwid(self.headers)
                     c_plat = _platform_from_hwid(h_info["os"], h_info["model"], c_plat)
@@ -4388,9 +4421,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/relay/list":
             if not self.require_api_secret():
                 return
+            env = load_env()
             self.send_json(
                 200,
-                {"ok": True, "relays": [relay_public(relay) for relay in load_relays()]},
+                {
+                    "ok": True,
+                    "server_ip": str(env.get("PUBLIC_IP") or "").strip(),
+                    "server_ipv6": secondary_ipv6(env),
+                    "relays": [relay_public(relay) for relay in load_relays()],
+                },
             )
             return
         if path == "/s/relay/self-update":
@@ -4592,6 +4631,7 @@ class Handler(BaseHTTPRequestHandler):
         users = normalize_relay_users(payload.get("users"), set(load_users()))
         try:
             public_ipv6 = normalize_relay_public_ipv6(payload.get("public_ipv6"))
+            target_ip_version = normalize_relay_target_ip_version(payload.get("target_ip_version"))
         except ValueError as error:
             self.send_json(400, {"ok": False, "error": str(error)})
             return
@@ -4609,6 +4649,7 @@ class Handler(BaseHTTPRequestHandler):
             "connections": 0,
             "users": users,
             "public_ipv6": public_ipv6,
+            "target_ip_version": target_ip_version,
         }
         relays.append(relay)
         save_relays(relays)
@@ -4673,6 +4714,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             public_ipv6 = normalize_relay_public_ipv6(payload.get("public_ipv6"))
+            target_ip_version = (
+                normalize_relay_target_ip_version(payload.get("target_ip_version"))
+                if "target_ip_version" in payload
+                else None
+            )
         except ValueError as error:
             self.send_json(400, {"ok": False, "error": str(error)})
             return
@@ -4680,6 +4726,8 @@ class Handler(BaseHTTPRequestHandler):
         for relay in relays:
             if str(relay.get("id")) == relay_id:
                 relay["public_ipv6"] = public_ipv6
+                if target_ip_version is not None:
+                    relay["target_ip_version"] = target_ip_version
                 save_relays(relays)
                 self.send_json(200, {"ok": True, "relay": relay_public(relay)})
                 return

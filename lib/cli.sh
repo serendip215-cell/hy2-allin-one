@@ -7,7 +7,7 @@ status_cmd() {
   local port_suffix="" status_ports
   [ "${PANEL_PORT:-443}" != "443" ] && port_suffix=":${PANEL_PORT}"
   echo "HY2 AIO v${AIO_VERSION:-unknown}"
-  echo "面板：https://${DOMAIN}${port_suffix}/${PANEL_PATH}/"
+  echo "面板：https://$(url_host "$DOMAIN")${port_suffix}/${PANEL_PATH}/"
   if command -v port_hop_enabled >/dev/null 2>&1 && port_hop_enabled; then
     echo "Hysteria UDP：$(hop_range)（端口跳跃，间隔 ${PORT_HOP_INTERVAL:-30}s）"
   else
@@ -62,7 +62,7 @@ panel_cmd() {
   read_env
   local port_suffix=""
   [ "${PANEL_PORT:-443}" != "443" ] && port_suffix=":${PANEL_PORT}"
-  echo "面板地址：https://${DOMAIN}${port_suffix}/${PANEL_PATH}/"
+  echo "面板地址：https://$(url_host "$DOMAIN")${port_suffix}/${PANEL_PATH}/"
   echo "面板账号：${PANEL_USER}"
   echo "面板密码：${PANEL_PASS}"
 }
@@ -388,8 +388,13 @@ cert_cmd() {
 
   for i in $(seq 1 12); do
     sleep 5
-    cert_info="$(echo | openssl s_client -connect "127.0.0.1:${panel_port}" -servername "$domain" 2>/dev/null \
-      | openssl x509 -noout -subject -issuer -enddate 2>/dev/null || true)"
+    if [[ "$domain" == *:* ]]; then
+      cert_info="$(echo | openssl s_client -connect "127.0.0.1:${panel_port}" 2>/dev/null \
+        | openssl x509 -noout -subject -issuer -enddate 2>/dev/null || true)"
+    else
+      cert_info="$(echo | openssl s_client -connect "127.0.0.1:${panel_port}" -servername "$domain" 2>/dev/null \
+        | openssl x509 -noout -subject -issuer -enddate 2>/dev/null || true)"
+    fi
     if [ -n "$cert_info" ] && ! printf '%s\n' "$cert_info" | grep -qi 'caddy local authority'; then
       log "证书已签发："
       printf '%s\n' "$cert_info"
@@ -538,135 +543,300 @@ menu_upgrade() {
   return 1
 }
 
+_menu_env_val() {
+  local key="$1" env_file="${HY2_ENV_FILE:-${ENV_FILE:-/etc/hy2-aio/config.env}}"
+  [ -r "$env_file" ] || return 0
+  awk -F= -v k="$key" '$1==k {gsub(/\r/,""); print substr($0, index($0,"=")+1); exit}' "$env_file" 2>/dev/null || true
+}
+
+_menu_svc_badge() {
+  local svc="$1" off_file="${2:-}"
+  if [ -n "$off_file" ] && [ -f "$off_file" ]; then
+    printf '%s' "○已关"
+    return 0
+  fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$svc" 2>/dev/null; then
+    printf '%s' "●运行"
+  elif command -v systemctl >/dev/null 2>&1; then
+    printf '%s' "✖停止"
+  else
+    printf '%s' "-"
+  fi
+}
+
+show_menu_status() {
+  local hy2_s xray_s aio_s caddy_s pub4 pub6 dom pport port_suffix="" net_desc panel_url
+  hy2_s="$(_menu_svc_badge hysteresis-server.service "${HY2_OFF_FILE:-/etc/hy2-aio/hy2.off}")"
+  xray_s="$(_menu_svc_badge hy2-xray.service "${XRAY_OFF_FILE:-/etc/hy2-aio/xray.off}")"
+  aio_s="$(_menu_svc_badge hy2-aio.service)"
+  caddy_s="$(_menu_svc_badge caddy.service)"
+  pub4="$(_menu_env_val PUBLIC_IP)"
+  pub6="$(_menu_env_val PUBLIC_IPV6)"
+  dom="$(_menu_env_val DOMAIN)"
+  pport="$(_menu_env_val PANEL_PORT)"
+  [ -n "$pport" ] && [ "$pport" != "443" ] && port_suffix=":${pport}"
+
+  if [ -n "$pub4" ]; then
+    case "$pub4" in
+      *:*) net_desc="纯 IPv6（${pub4}）" ;;
+      *)
+        if [ -n "$pub6" ]; then
+          net_desc="IPv4 + IPv6 双栈（${pub4} / ${pub6}）"
+        else
+          net_desc="纯 IPv4（${pub4}）"
+        fi
+        ;;
+    esac
+  else
+    net_desc="未检测到配置"
+  fi
+  echo "状态：HY2 ${hy2_s}  |  Xray ${xray_s}  |  面板 ${aio_s}  |  Caddy ${caddy_s}"
+  echo "网络：${net_desc}"
+  if [ -n "$dom" ]; then
+    if declare -F url_host >/dev/null 2>&1; then
+      panel_url="https://$(url_host "$dom")${port_suffix}/$(_menu_env_val PANEL_PATH)/"
+    else
+      panel_url="https://${dom}${port_suffix}/$(_menu_env_val PANEL_PATH)/"
+    fi
+    echo "面板：${panel_url}"
+  fi
+}
+
+menu_users_submenu() {
+  local sub username note
+  menu_call users_cmd || true
+  echo
+  echo "── 用户管理 ──────────────────────────────────────────────"
+  echo "  1) 添加用户    2) 删除用户    3) 禁用/启用用户"
+  echo "  4) 轮换密钥    5) 设置备注    0) 返回上级"
+  read -r -p "请选择 [0-5]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1)
+      read -r -p "请输入用户名：" username || username=""
+      [ -n "$username" ] || { echo "已取消"; return 1; }
+      menu_call modify_user "add-user" "$username"
+      ;;
+    2)
+      read -r -p "请输入用户名：" username || username=""
+      [ -n "$username" ] || { echo "已取消"; return 1; }
+      menu_call modify_user "remove-user" "$username"
+      ;;
+    3) menu_toggle_user ;;
+    4)
+      read -r -p "请输入用户名：" username || username=""
+      [ -n "$username" ] || { echo "已取消"; return 1; }
+      menu_call modify_user "rotate-user" "$username"
+      ;;
+    5)
+      read -r -p "请输入用户名：" username || username=""
+      [ -n "$username" ] || { echo "已取消"; return 1; }
+      read -r -p "请输入设备备注（留空清除）：" note || note=""
+      menu_call modify_user "note" "$username" "$note"
+      ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_ipv6_submenu() {
+  local sub addr
+  menu_call ipv6_cmd show || true
+  echo
+  echo "── IPv6 / 双栈管理 ───────────────────────────────────────"
+  echo "  1) 自动检测并开启双栈   2) 手动指定 IPv6"
+  echo "  3) 关闭附加 IPv6        0) 返回上级"
+  read -r -p "请选择 [0-3]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1) menu_call ipv6_cmd auto ;;
+    2)
+      read -r -p "请输入公网 IPv6 地址：" addr || addr=""
+      [ -n "$addr" ] || { echo "已取消"; return 1; }
+      menu_call ipv6_cmd "$addr"
+      ;;
+    3) menu_call ipv6_cmd off ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_port_hop_submenu() {
+  local sub val
+  menu_call port_cmd show || true
+  menu_call hop_cmd show || true
+  echo
+  echo "── 端口与端口跳跃 ────────────────────────────────────────"
+  echo "  1) 修改 HY2 UDP 端口    2) 修改 VLESS TCP 端口"
+  echo "  3) 开启端口跳跃         4) 关闭端口跳跃"
+  echo "  5) 端口跳跃自检         6) 修改跳跃范围"
+  echo "  0) 返回上级"
+  read -r -p "请选择 [0-6]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1)
+      read -r -p "新 HY2 UDP 端口（单口如 8443，或范围如 8443-9443）：" val || val=""
+      [ -n "$val" ] || { echo "已取消"; return 1; }
+      menu_call port_cmd hy2 "$val"
+      ;;
+    2)
+      read -r -p "新 VLESS TCP 端口（如 2083）：" val || val=""
+      [ -n "$val" ] || { echo "已取消"; return 1; }
+      menu_call port_cmd vless "$val"
+      ;;
+    3) menu_call hop_cmd on ;;
+    4) menu_call hop_cmd off ;;
+    5) menu_call hop_cmd check ;;
+    6)
+      read -r -p "端口范围（如 ${HY2_PORT:-8443}-$((10#${HY2_PORT:-8443} + 1000))）：" val || val=""
+      [ -n "$val" ] || { echo "已取消"; return 1; }
+      menu_call hop_cmd range "$val"
+      ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_kernel_submenu() {
+  local sub
+  echo "── 更新内核 ──────────────────────────────────────────────"
+  echo "  1) 更新 Hysteria2 内核    2) 更新 Xray-core 内核    0) 返回"
+  read -r -p "请选择 [0-2]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1) menu_call update_cmd ;;
+    2) menu_call update_xray_cmd ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_maint_submenu() {
+  local sub
+  echo "── 证书与修复 ────────────────────────────────────────────"
+  echo "  1) 重新申请 HTTPS 证书    2) 修复配置 (repair)    0) 返回"
+  read -r -p "请选择 [0-2]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1) menu_call cert_cmd ;;
+    2) menu_call repair_cmd ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_backup_submenu() {
+  local sub
+  echo "── 备份与回滚 ────────────────────────────────────────────"
+  echo "  1) 立即备份配置与用户    2) 回滚最近快照    0) 返回"
+  read -r -p "请选择 [0-2]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1) menu_call backup_cmd ;;
+    2) menu_call rollback_cmd ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
+menu_tools_submenu() {
+  local sub
+  echo "── 系统工具 ──────────────────────────────────────────────"
+  echo "  1) 依赖自检与修复 (deps fix)    2) 同步面板数据 (sync)"
+  echo "  3) 新机安装说明                 4) 完全卸载 HY2 AIO"
+  echo "  0) 返回上级"
+  read -r -p "请选择 [0-4]: " sub || sub="0"
+  case "$sub" in
+    0|"") return 1 ;;
+    1) menu_call deps_cmd fix ;;
+    2) menu_call sync_cmd ;;
+    3) menu_install_help ;;
+    4) menu_call uninstall_cmd ;;
+    *) echo "无效选择" ;;
+  esac
+}
+
 show_menu() {
-  clear
-  cat <<EOF
- _   _ ____   __     _____ ___
-| | | |___ \  \ \   / /_ _|_ _|
-| |_| | __) |  \ \ / / | | | |
-|  _  |/ __/    \ V /  | | | |
-|_| |_|_____|    \_/  |___|___|
-
-HY2 AIO v${AIO_VERSION:-?}  管理菜单
-
-EOF
+  [ -t 1 ] && clear 2>/dev/null || true
+  echo "=========================================================="
+  echo " HY2 AIO v${AIO_VERSION:-?}  管理控制台"
+  echo "=========================================================="
+  show_menu_status
   print_update_hint
-  echo "── 维护 ──────────────────────────"
-  echo "  1) 升级 HY2 AIO（拉最新版，推荐）"
-  echo "  2) 修复配置（repair）"
-  echo "  3) 更新 Hysteria 内核"
-  echo " 24) 更新 Xray 内核"
-  echo "  4) 重启服务"
-  echo "  5) 状态"
-  echo " 25) 重新申请证书"
+  echo "----------------------------------------------------------"
+  echo " 常用操作"
+  printf '  %-24s %s\n' "1) 服务状态与端口"     "2) 查看面板账号/密码"
+  printf '  %-24s %s\n' "3) 查看订阅与直链"     "4) 用户管理（增删/禁用/改密）"
+  printf '  %-24s %s\n' "5) 重启全部服务"       "6) 查看运行日志"
   echo
-  echo "── 账号 ──────────────────────────"
-  echo "  6) 显示账号/订阅"
-  echo "  7) 用户列表"
-  echo "  8) 添加用户"
-  echo "  9) 删除用户"
-  echo " 10) 轮换用户密钥"
-  echo " 11) 设置备注"
-  echo " 12) 禁用/启用用户"
-  echo " 23) 查看面板账号/密码"
+  echo " 网络与功能"
+  printf '  %-24s %s\n' "7) IPv6 / 双栈管理"    "8) 端口与端口跳跃"
+  printf '  %-24s %s\n' "9) 速率模式 (BBR/Brutal)" "10) 混淆开关 (obfs)"
+  printf '  %-24s %s\n' "11) HY2 协议开关 (开/关)" ""
   echo
-  echo "── 功能 ──────────────────────────"
-  echo " 13) 速率模式"
-  echo " 14) 混淆开关（obfs）"
-  echo " 27) 端口跳跃（端口 hopping）"
-  echo " 15) 同步数据"
-  echo " 16) 备份"
-  echo " 17) 回滚最近快照"
-  echo " 18) 日志"
-  echo " 21) 开启 HY2"
-  echo " 22) 关闭 HY2"
-  echo " 26) 依赖自检（缺什么装什么）"
-  echo
-  echo "── 其他 ──────────────────────────"
-  echo " 19) 安装说明（仅新机）"
-  echo " 20) 卸载"
-  echo " 99) 退出"
-  echo
+  echo " 升级与维护"
+  printf '  %-24s %s\n' "12) 升级 HY2 AIO（推荐）" "13) 更新内核 (HY2 / Xray)"
+  printf '  %-24s %s\n' "14) 证书重签 / 修复配置"  "15) 备份与回滚"
+  printf '  %-24s %s\n' "16) 依赖 / 同步 / 卸载"   "0) 退出（回车刷新，q 退出）"
+  echo "=========================================================="
 }
 
 menu_interactive() {
-  local choice username note obfs_choice hop_choice hop_range_value
+  local choice="" obfs_choice="" proto_choice="" skip_pause=0
   refresh_update_hint
   while true; do
+    skip_pause=0
     show_menu
-    read -r -p "请选择 [1-27/99]: " choice
+    if ! read -r -p "请选择 [0-16，回车刷新]: " choice; then
+      exit 0
+    fi
     case "$choice" in
-      1)  menu_upgrade ;;
-      2)  menu_call repair_cmd ;;
-      3)  menu_call update_cmd ;;
-      24) menu_call update_xray_cmd ;;
-      4)  menu_call restart_cmd ;;
-      5)  menu_call status_cmd ;;
-      6)  menu_call show_cmd ;;
-      7)  menu_call users_cmd ;;
-      8)
-        read -r -p "请输入用户名：" username
-        menu_call modify_user "add-user" "$username"
+      "")
+        continue
         ;;
-      9)
-        read -r -p "请输入用户名：" username
-        menu_call modify_user "remove-user" "$username"
+      0|q|Q|exit|99)
+        exit 0
         ;;
+      1) menu_call status_cmd ;;
+      2|23) menu_call panel_cmd ;;
+      3) menu_call show_cmd ;;
+      4) menu_users_submenu || skip_pause=1 ;;
+      5) menu_call restart_cmd ;;
+      6) menu_call logs_cmd ;;
+      7) menu_ipv6_submenu || skip_pause=1 ;;
+      8) menu_port_hop_submenu || skip_pause=1 ;;
+      9) menu_call mode_interactive ;;
       10)
-        read -r -p "请输入用户名：" username
-        menu_call modify_user "rotate-user" "$username"
+        echo "0) 返回  1) 查看状态  2) 开启混淆  3) 关闭混淆"
+        read -r -p "请选择 [0-3]: " obfs_choice || obfs_choice="0"
+        case "$obfs_choice" in
+          0|"") skip_pause=1 ;;
+          1) menu_call obfs_cmd show ;;
+          2) menu_call obfs_cmd on ;;
+          3) menu_call obfs_cmd off ;;
+          *) echo "无效选择" ;;
+        esac
         ;;
       11)
-        read -r -p "请输入用户名：" username
-        read -r -p "请输入设备备注（留空清除）：" note
-        menu_call modify_user "note" "$username" "$note"
-        ;;
-      12) menu_toggle_user ;;
-      13) menu_call mode_interactive ;;
-      14)
-        echo "0) 查看状态  1) 开启混淆  2) 关闭混淆"
-        read -r -p "请选择 [0-2]: " obfs_choice
-        case "$obfs_choice" in
-          0) menu_call obfs_cmd show ;;
-          1) menu_call obfs_cmd on ;;
-          2) menu_call obfs_cmd off ;;
+        echo "0) 返回  1) 开启 HY2  2) 关闭 HY2"
+        read -r -p "请选择 [0-2]: " proto_choice || proto_choice="0"
+        case "$proto_choice" in
+          0|"") skip_pause=1 ;;
+          1) menu_call hy2_on_cmd ;;
+          2) menu_call hy2_off_cmd ;;
           *) echo "无效选择" ;;
         esac
         ;;
-      27)
-        echo "0) 查看状态  1) 开启  2) 关闭  3) 自检  4) 修改范围"
-        read -r -p "请选择 [0-4]: " hop_choice
-        case "$hop_choice" in
-          0) menu_call hop_cmd show ;;
-          1) menu_call hop_cmd on ;;
-          2) menu_call hop_cmd off ;;
-          3) menu_call hop_cmd check ;;
-          4)
-            read -r -p "范围（如 ${HY2_PORT:-8443}-$((10#${HY2_PORT:-8443} + 1000))）：" hop_range_value
-            menu_call hop_cmd range "$hop_range_value"
-            ;;
-          *) echo "无效选择" ;;
-        esac
-        ;;
-      15) menu_call sync_cmd ;;
-      16) menu_call backup_cmd ;;
-      17) menu_call rollback_cmd ;;
-      18) menu_call logs_cmd ;;
-      19) menu_install_help ;;
-      20) menu_call uninstall_cmd ;;
-      21) menu_call hy2_on_cmd ;;
-      22) menu_call hy2_off_cmd ;;
-      26) menu_call deps_cmd fix ;;
-      23) menu_call panel_cmd ;;
-      25) menu_call cert_cmd ;;
-      99) exit 0 ;;
+      12) menu_upgrade ;;
+      13) menu_kernel_submenu || skip_pause=1 ;;
+      14) menu_maint_submenu || skip_pause=1 ;;
+      15) menu_backup_submenu || skip_pause=1 ;;
+      16) menu_tools_submenu || skip_pause=1 ;;
+      24) menu_call update_xray_cmd ;;
       *)
-        echo "无效选择"
+        echo "无效选择：$choice"
         sleep 1
+        continue
         ;;
     esac
-    echo
-    read -r -p "按回车返回菜单..." _
+    if [ "$skip_pause" -eq 0 ]; then
+      echo
+      read -r -p "按回车返回菜单..." _ || true
+    fi
   done
 }
 
@@ -700,6 +870,7 @@ dispatch_cli_command() {
     obfs)        obfs_cmd "${2:-show}" ;;
     hop)         hop_cmd "${2:-show}" "${3:-}" ;;
     port)        port_cmd "${2:-show}" "${3:-}" ;;
+    ipv6)        ipv6_cmd "${2:-show}" ;;
     deps)        deps_cmd "${2:-check}" ;;
     help|-h|--help|-help) usage ;;
     *)           usage; exit 1 ;;

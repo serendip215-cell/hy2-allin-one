@@ -269,7 +269,12 @@ hop_check_cmd() {
   fi
 
   echo
-  echo "云控制台安全组必须放行：UDP ${range}（入站，0.0.0.0/0）"
+  local cidr_hint="0.0.0.0/0"
+  case "${PUBLIC_IP:-}" in
+    *:*) cidr_hint="::/0" ;;
+    *) [ -n "${PUBLIC_IPV6:-}" ] && cidr_hint="0.0.0.0/0 和 ::/0" ;;
+  esac
+  echo "云控制台安全组必须放行：UDP ${range}（入站，${cidr_hint}）"
   echo "外网验收：手机蜂窝网络导入订阅，连续断开重连 5 次都成功才算可用。"
   if [ "$failures" -eq 0 ]; then
     log "本机自检全部通过"
@@ -664,4 +669,84 @@ hop_cmd() {
       die "用法：hy2 hop show|on|off|check|range <开始-结束>|interval <秒>"
       ;;
   esac
+}
+
+ipv6_cmd() {
+  need_root ipv6
+  read_env
+  local action="${1:-show}" value=""
+  case "$action" in
+    show|status|"")
+      echo "主公网 IP (PUBLIC_IP)：${PUBLIC_IP:-未设置}"
+      echo "附加 IPv6 (PUBLIC_IPV6)：${PUBLIC_IPV6:-无}"
+      case "${PUBLIC_IP:-}" in
+        *:*) echo "当前模式：纯 IPv6" ;;
+        *)
+          if [ -n "${PUBLIC_IPV6:-}" ]; then
+            echo "当前模式：IPv4 + IPv6 双栈"
+          else
+            echo "当前模式：纯 IPv4"
+          fi
+          ;;
+      esac
+      return 0
+      ;;
+    auto|on|enable)
+      case "${PUBLIC_IP:-}" in
+        *:*)
+          log "当前主地址本身已是 IPv6（${PUBLIC_IP}），无需额外配置 PUBLIC_IPV6"
+          return 0
+          ;;
+      esac
+      value="$(detect_public_ipv6 || true)"
+      [ -n "$value" ] || die "未能检测到本机全局公网 IPv6；如确有 IPv6，可手动执行：hy2 ipv6 <IPv6地址>"
+      ;;
+    off|disable)
+      case "${PUBLIC_IP:-}" in
+        *:*) die "当前主地址本身是 IPv6（${PUBLIC_IP}），无法关闭" ;;
+      esac
+      value=""
+      ;;
+    *)
+      case "${PUBLIC_IP:-}" in
+        *:*) die "当前主地址本身是 IPv6（${PUBLIC_IP}），如需更改请调整 PUBLIC_IP" ;;
+      esac
+      if ! value="$(python3 - "$action" <<'PYV6'
+import ipaddress, sys
+raw = sys.argv[1].strip()
+if raw.startswith("[") and raw.endswith("]"):
+    raw = raw[1:-1].strip()
+addr = ipaddress.ip_address(raw)
+if addr.version != 6 or addr.is_loopback or addr.is_unspecified or addr.is_link_local or addr.is_multicast:
+    raise SystemExit(1)
+print(addr)
+PYV6
+)"; then
+        die "用法：hy2 ipv6 show|auto|off|<IPv6地址>（无效的 IPv6：$action）"
+      fi
+      ;;
+  esac
+
+  set_config_env_var PUBLIC_IPV6 "$value"
+  export PUBLIC_IPV6="$value"
+  create_certificate
+  write_xray_rebuild_helper
+  "$XRAY_REBUILD_FILE"
+  chown hy2-aio:hy2-aio "$XRAY_CONFIG" 2>/dev/null || true
+  chmod 0640 "$XRAY_CONFIG" 2>/dev/null || true
+  write_access_file
+  if [ -f "${XRAY_OFF_FILE:-/etc/hy2-aio/xray.off}" ]; then
+    log "Xray 已关闭，双栈配置已写入"
+  else
+    systemctl restart hy2-xray.service
+  fi
+  if [ ! -f "${HY2_OFF_FILE:-/etc/hy2-aio/hy2.off}" ]; then
+    systemctl restart hysteria-server.service
+  fi
+  api_post sync >/dev/null || true
+  if [ -n "$value" ]; then
+    log "已启用 IPv4 + IPv6 双栈（IPv6：${value}）；请在云安全组放行 ::/0 并刷新客户端订阅"
+  else
+    log "已关闭附加 IPv6（恢复纯 IPv4）；请刷新客户端订阅"
+  fi
 }

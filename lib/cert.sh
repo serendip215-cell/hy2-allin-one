@@ -43,6 +43,10 @@ create_certificate() {
     return 0
   fi
   install -d -o hysteria -g hysteria -m 2770 /etc/hysteria
+  local san="IP:${PUBLIC_IP}"
+  if [ -n "${PUBLIC_IPV6:-}" ] && [ "${PUBLIC_IPV6}" != "${PUBLIC_IP}" ]; then
+    san="${san},IP:${PUBLIC_IPV6}"
+  fi
   openssl req -x509 -nodes \
     -newkey ec \
     -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -50,7 +54,7 @@ create_certificate() {
     -out "$HYSTERIA_CERT" \
     -days 3650 \
     -subj "/CN=${PUBLIC_IP}" \
-    -addext "subjectAltName=IP:${PUBLIC_IP}" >/dev/null 2>&1
+    -addext "subjectAltName=${san}" >/dev/null 2>&1
   chown hysteria:hysteria "$HYSTERIA_CERT" "$HYSTERIA_KEY"
   chmod 0640 "$HYSTERIA_CERT"
   chmod 0640 "$HYSTERIA_KEY"

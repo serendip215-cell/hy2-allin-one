@@ -2,6 +2,7 @@
 """Shared pure helpers for HY2 AIO Python components (server, rebuild, access)."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -105,6 +106,125 @@ def xray_port(env: dict[str, str]) -> str:
     return str(resolve_xray_port(env))
 
 
+def normalize_ip(value: str) -> str:
+    """Strip whitespace/brackets and canonicalize IPv4/IPv6 strings."""
+    text = str(value or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    if not text:
+        return ""
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return text
+
+
+def is_ipv6(value: str) -> bool:
+    """Return True if value (with optional brackets) is a valid IPv6 address."""
+    text = str(value or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    if not text:
+        return False
+    try:
+        return ipaddress.ip_address(text).version == 6
+    except ValueError:
+        return False
+
+
+def public_ip_is_ipv6(env: dict[str, str]) -> bool:
+    """Return True if PUBLIC_IP in env is an IPv6 address."""
+    return is_ipv6(str(env.get("PUBLIC_IP") or ""))
+
+
+def secondary_ipv6(env: dict[str, str]) -> str:
+    """Return optional canonical secondary IPv6 for dual-stack VPSes."""
+    if public_ip_is_ipv6(env):
+        return ""
+    raw = str(env.get("PUBLIC_IPV6") or "").strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1].strip()
+    if not raw:
+        return ""
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return ""
+    if (
+        addr.version != 6
+        or addr.is_loopback
+        or addr.is_unspecified
+        or addr.is_link_local
+        or addr.is_multicast
+    ):
+        return ""
+    return str(addr)
+
+
+def has_ipv6(env: dict[str, str]) -> bool:
+    """Return True if the VPS has IPv6 enabled (pure IPv6 or dual-stack)."""
+    return public_ip_is_ipv6(env) or bool(secondary_ipv6(env))
+
+
+def server_public_ips(env: dict[str, str]) -> list[str]:
+    """Return deduplicated list of normalized public server IPs (IPv4/IPv6)."""
+    ips: list[str] = []
+    for cand in (str(env.get("PUBLIC_IP") or ""), secondary_ipv6(env)):
+        norm = normalize_ip(cand)
+        if norm and norm not in ips:
+            ips.append(norm)
+    return ips
+
+
+def format_url_host(host: str) -> str:
+    """Wrap IPv6 hosts in [...] for URLs and host:port; leave others unchanged."""
+    text = str(host or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        if is_ipv6(inner):
+            return f"[{normalize_ip(inner)}]"
+        return text
+    if is_ipv6(text):
+        return f"[{normalize_ip(text)}]"
+    return text
+
+
+def format_host_port(host: str, port: Any) -> str:
+    """Format host:port safely for hostnames, IPv4, and IPv6."""
+    return f"{format_url_host(host)}:{port}"
+
+
+def host_cidr(ip: str) -> str:
+    """Return /32 for IPv4 or /128 for IPv6."""
+    text = normalize_ip(ip)
+    if not text:
+        return ""
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return f"{text}/32"
+    return f"{addr}/128" if addr.version == 6 else f"{addr}/32"
+
+
+def default_sslip_domain(ip: str) -> str:
+    """Build sslip.io wildcard hostname from IPv4 or IPv6."""
+    text = normalize_ip(ip)
+    if not text:
+        return ""
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return f"{text.replace('.', '-')}.sslip.io"
+    if addr.version == 6:
+        canon = str(addr)
+        if canon.startswith(":"):
+            canon = "0" + canon
+        if canon.endswith(":"):
+            canon = canon + "0"
+        return f"{canon.replace(':', '-')}.sslip.io"
+    return f"{str(addr).replace('.', '-')}.sslip.io"
+
+
 def client_insecure(env: dict[str, str]) -> bool:
     """订阅里要不要带 insecure / skip-cert-verify。"""
     raw = str(env.get("CLIENT_INSECURE", "")).strip().lower()
@@ -112,28 +232,30 @@ def client_insecure(env: dict[str, str]) -> bool:
         return False
     if raw in ("1", "true", "yes", "on"):
         return True
-    domain = str(env.get("DOMAIN", "")).strip()
-    public_ip = str(env.get("PUBLIC_IP", "")).strip()
+    domain = normalize_ip(str(env.get("DOMAIN", "")))
+    public_ip = normalize_ip(str(env.get("PUBLIC_IP", "")))
     return bool(domain) and domain == public_ip
 
 
 def subscription_sni(env: dict[str, str]) -> str:
     """订阅里给客户端的 SNI：有域名就用域名（证书 SAN），纯 IP 才退回自定义 SNI 或 IP。"""
     explicit = str(env.get("SNI") or "").strip()
-    domain = str(env.get("DOMAIN") or "").strip()
-    public_ip = str(env.get("PUBLIC_IP") or "").strip()
+    domain_raw = str(env.get("DOMAIN") or "").strip()
+    domain = normalize_ip(domain_raw)
+    public_ip = normalize_ip(str(env.get("PUBLIC_IP") or ""))
     if domain and domain != public_ip:
-        return domain
+        return domain_raw
     return explicit or public_ip
 
 
 def public_base_url(env: dict[str, str]) -> str:
     """Panel/subscription base URL (always HTTPS)."""
-    domain = str(env.get("DOMAIN", "") or "")
-    port = str(env.get("PANEL_PORT", "443") or "443")
+    domain = str(env.get("DOMAIN", "") or "").strip()
+    host = format_url_host(domain)
+    port = str(env.get("PANEL_PORT", "443") or "443").strip()
     if port in ("443", ""):
-        return f"https://{domain}"
-    return f"https://{domain}:{port}"
+        return f"https://{host}"
+    return f"https://{host}:{port}"
 
 
 def country_code_to_flag(code: str) -> str:

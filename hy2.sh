@@ -406,9 +406,207 @@ choose_module_source() {
   esac
 }
 
+parse_traffic_shorthand() {
+  local raw="${1:-}" parsed unit value
+  parsed="$(python3 - "$raw" <<'PYT' 2>/dev/null
+import re, sys
+raw = sys.argv[1].strip().lower()
+if raw in ("0", "unlimited", "inf", "none", "无限"):
+    print("unlimited\t0")
+    raise SystemExit(0)
+m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(mb|gb|tb|m|g|t)?", raw)
+if not m or float(m.group(1)) <= 0:
+    raise SystemExit(1)
+val, unit = m.group(1), (m.group(2) or "gb")
+unit = {"m": "mb", "g": "gb", "t": "tb"}.get(unit, unit)
+print(f"{unit}\t{val}")
+PYT
+)" || die "无效的套餐流量：${raw}（示例：500mb、100gb、1.5tb、unlimited）"
+  unit="${parsed%%$'\t'*}"
+  value="${parsed#*$'\t'}"
+  if [ "$unit" = "unlimited" ]; then
+    HY2_TOTAL_UNIT="unlimited"
+    HY2_TOTAL_BYTES="0"
+    unset HY2_TOTAL_VALUE HY2_TOTAL_TB 2>/dev/null || true
+  else
+    HY2_TOTAL_UNIT="$unit"
+    HY2_TOTAL_VALUE="$value"
+    unset HY2_TOTAL_BYTES HY2_TOTAL_TB 2>/dev/null || true
+  fi
+}
+
+parse_install_args() {
+  local arg val
+  while [ "$#" -gt 0 ]; do
+    arg="$1"
+    case "$arg" in
+      -y|--yes|--quick)
+        HY2_NONINTERACTIVE=1
+        ;;
+      --ip=*)
+        HY2_PUBLIC_IP="${arg#--ip=}"
+        ;;
+      --ip)
+        shift
+        [ "$#" -gt 0 ] || die "--ip 需要提供地址"
+        HY2_PUBLIC_IP="$1"
+        ;;
+      --ipv6=*)
+        HY2_PUBLIC_IPV6="${arg#--ipv6=}"
+        ;;
+      --ipv6)
+        shift
+        [ "$#" -gt 0 ] || die "--ipv6 需要提供地址"
+        HY2_PUBLIC_IPV6="$1"
+        ;;
+      --domain=*)
+        HY2_DOMAIN="${arg#--domain=}"
+        ;;
+      --domain)
+        shift
+        [ "$#" -gt 0 ] || die "--domain 需要提供域名"
+        HY2_DOMAIN="$1"
+        ;;
+      --port=*)
+        HY2_PORT="${arg#--port=}"
+        ;;
+      --port)
+        shift
+        [ "$#" -gt 0 ] || die "--port 需要提供端口号"
+        HY2_PORT="$1"
+        ;;
+      --panel-port=*)
+        HY2_PANEL_PORT="${arg#--panel-port=}"
+        ;;
+      --panel-port)
+        shift
+        [ "$#" -gt 0 ] || die "--panel-port 需要提供端口号"
+        HY2_PANEL_PORT="$1"
+        ;;
+      --users=*)
+        HY2_USERS="${arg#--users=}"
+        ;;
+      --users)
+        shift
+        [ "$#" -gt 0 ] || die "--users 需要提供账号数量"
+        HY2_USERS="$1"
+        ;;
+      --traffic=*)
+        parse_traffic_shorthand "${arg#--traffic=}"
+        ;;
+      --traffic)
+        shift
+        [ "$#" -gt 0 ] || die "--traffic 需要提供流量额度（如 1tb、500gb、unlimited）"
+        parse_traffic_shorthand "$1"
+        ;;
+      --no-obfs)
+        HY2_OBFS=0
+        ;;
+      --obfs)
+        HY2_OBFS=1
+        ;;
+      --hop)
+        HY2_PORT_HOP=1
+        ;;
+      --repo=*)
+        HY2_REPO="${arg#--repo=}"
+        REPO_SLUG="$HY2_REPO"
+        ;;
+      --repo)
+        shift
+        [ "$#" -gt 0 ] || die "--repo 需要提供 owner/repo"
+        HY2_REPO="$1"
+        REPO_SLUG="$1"
+        ;;
+      --ref=*)
+        HY2_REPO_REF="${arg#--ref=}"
+        REPO_REF="$HY2_REPO_REF"
+        ;;
+      --ref)
+        shift
+        [ "$#" -gt 0 ] || die "--ref 需要提供分支/标签/提交"
+        HY2_REPO_REF="$1"
+        REPO_REF="$1"
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "未知安装参数：${arg}（查看用法：bash hy2.sh install --help）"
+        ;;
+    esac
+    shift
+  done
+}
+
+_normalize_public_ip() {
+  python3 - "${1:-}" <<'PYV'
+import ipaddress, sys
+raw = sys.argv[1].strip()
+if raw.startswith("[") and raw.endswith("]"):
+    raw = raw[1:-1].strip()
+value = ipaddress.ip_address(raw)
+if value.is_loopback or value.is_unspecified or value.is_link_local or value.is_multicast:
+    raise SystemExit(1)
+print(value)
+PYV
+}
+
+_normalize_public_ipv6() {
+  python3 - "${1:-}" <<'PYV6'
+import ipaddress, sys
+raw = sys.argv[1].strip()
+if raw.startswith("[") and raw.endswith("]"):
+    raw = raw[1:-1].strip()
+value = ipaddress.ip_address(raw)
+if value.version != 6 or value.is_loopback or value.is_unspecified or value.is_link_local or value.is_multicast:
+    raise SystemExit(1)
+print(value)
+PYV6
+}
+
+_default_sslip_for_ip() {
+  python3 - "${1:-}" <<'PYD'
+import ipaddress, sys
+addr = ipaddress.ip_address(sys.argv[1])
+if addr.version == 6:
+    canon = str(addr)
+    if canon.startswith(":"):
+        canon = "0" + canon
+    if canon.endswith(":"):
+        canon = canon + "0"
+    print(f"{canon.replace(':', '-')}.sslip.io")
+else:
+    print(f"{str(addr).replace('.', '-')}.sslip.io")
+PYD
+}
+
+_normalize_domain_input() {
+  local raw="${1:-}" unbracketed
+  case "$raw" in
+    \[*\])
+      unbracketed="${raw#\[}"
+      unbracketed="${unbracketed%\]}"
+      case "$unbracketed" in
+        *:*) raw="$unbracketed" ;;
+      esac
+      ;;
+  esac
+  if [[ "$raw" =~ ^[A-Za-z0-9.-]+$ ]]; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  python3 - "$raw" <<'PYD' 2>/dev/null
+import ipaddress, sys
+print(ipaddress.ip_address(sys.argv[1]))
+PYD
+}
+
 # 安装主流程
 install_stack() {
   need_root install
+  parse_install_args "$@"
   have_systemd || die "此脚本需要 systemd"
   [ -f /etc/os-release ] || die "无法识别系统"
   # shellcheck disable=SC1091
@@ -427,83 +625,68 @@ install_stack() {
     die "HY2 AIO 已安装。查看状态：hy2 status；修复：hy2 repair；全新重装：hy2 uninstall 后再 bash hy2.sh install"
   fi
 
+  echo
+  log "[1/5] 安装基础依赖并检查运行环境…"
   install_packages_v12
   # 装完基础包就地核一遍「服务能不能跑」。deps_cmd fix 只会补当前功能真
   # 需要的缺件（端口跳跃未启用就不会去装 iptables/nft），小盘机上 large 档
   # 还会自动跳过。失败不中断安装：缺的通常是可选工具，服务本身能起。
   deps_cmd fix || warn "有依赖没补齐，见上方列表；修好后重跑 sudo hy2 deps fix"
 
-  echo
-  echo "============================================================"
-  echo " HY2 AIO 安装向导"
-  echo " 一路回车 = 使用推荐默认值；要改再输入"
-  echo "============================================================"
-  echo
-
-  local detected_ip=""
-  detected_ip="${HY2_PUBLIC_IP:-$(detect_public_ipv4 || true)}"
+  local detected_ip="" raw_input="" old_default_domain=""
   if [ -n "${HY2_PUBLIC_IP:-}" ]; then
     PUBLIC_IP="$HY2_PUBLIC_IP"
-    echo "[1/6] 公网 IP：${PUBLIC_IP}（已由环境变量指定）"
-  elif [ -n "$detected_ip" ]; then
-    echo "[1/6] 公网 IP"
-    PUBLIC_IP="$(prompt_value '确认公网 IP（不对再改）' "$detected_ip")"
   else
-    echo "[1/6] 公网 IP"
-    PUBLIC_IP=""
-    if [ -t 0 ] && [ "${HY2_NONINTERACTIVE:-0}" != "1" ]; then
-      while [ -z "$PUBLIC_IP" ]; do
-        read -r -p "未能自动检测，请输入公网 IPv4: " PUBLIC_IP || true
-      done
+    detected_ip="$(detect_public_ip || true)"
+    PUBLIC_IP="$detected_ip"
+  fi
+  if [ -z "$PUBLIC_IP" ] && [ -t 0 ] && [ "${HY2_NONINTERACTIVE:-0}" != "1" ]; then
+    while true; do
+      read -r -p "未能自动检测公网 IP，请输入（IPv4 或 IPv6）: " raw_input || true
+      if [ -n "$raw_input" ] && PUBLIC_IP="$(_normalize_public_ip "$raw_input" 2>/dev/null)"; then
+        break
+      fi
+      warn "IP 格式无效，请重新输入（例：203.0.113.10 或 2001:db8::1）"
+    done
+  fi
+  [ -n "$PUBLIC_IP" ] || die "必须提供公网 IP（IPv4 或 IPv6，可设 HY2_PUBLIC_IP 或 --ip）"
+  PUBLIC_IP="$(_normalize_public_ip "$PUBLIC_IP" 2>/dev/null)" \
+    || die "公网 IP 格式错误：$PUBLIC_IP"
+
+  PUBLIC_IPV6=""
+  if [[ "$PUBLIC_IP" != *:* ]]; then
+    if [ -n "${HY2_PUBLIC_IPV6:-}" ]; then
+      PUBLIC_IPV6="$(_normalize_public_ipv6 "$HY2_PUBLIC_IPV6" 2>/dev/null)" \
+        || die "公网 IPv6 格式错误：$HY2_PUBLIC_IPV6"
+    else
+      PUBLIC_IPV6="$(detect_public_ipv6 2>/dev/null || true)"
+      if [ -n "$PUBLIC_IPV6" ]; then
+        PUBLIC_IPV6="$(_normalize_public_ipv6 "$PUBLIC_IPV6" 2>/dev/null || true)"
+      fi
     fi
   fi
-  [ -n "$PUBLIC_IP" ] || die "必须提供公网 IPv4（可设 HY2_PUBLIC_IP=x.x.x.x）"
 
-  echo
-  echo "[2/6] 代理端口"
-  HY2_PORT="${HY2_PORT:-$(prompt_hysteria_port)}"
+  HY2_PORT="${HY2_PORT:-8443}"
   [[ "$HY2_PORT" =~ ^[0-9]+$ ]] && [ "$HY2_PORT" -ge 1 ] && [ "$HY2_PORT" -le 65535 ] \
-    || die "代理端口无效（内部错误，请升级安装脚本）：${HY2_PORT}"
-
-  echo
-  echo "[3/6] 面板端口"
-  PANEL_PORT="${HY2_PANEL_PORT:-$(prompt_panel_port)}"
+    || die "代理端口无效：${HY2_PORT}"
+  PANEL_PORT="${HY2_PANEL_PORT:-443}"
   panel_port_is_valid "$PANEL_PORT" \
     || die "面板端口 ${PANEL_PORT} 无效或不安全；管理面板仅支持 HTTPS，禁止使用 80"
-  STATS_PORT="${HY2_STATS_PORT:-$(prompt_stats_port)}"
-  validate_port_layout "$PANEL_PORT" "$STATS_PORT"
+  STATS_PORT="${HY2_STATS_PORT:-9999}"
   XRAY_PORT="${XRAY_PORT:-$(resolve_xray_port "$HY2_PORT" "$PANEL_PORT")}"
-  validate_xray_port_layout "$XRAY_PORT" "$PANEL_PORT" "$STATS_PORT"
-  ensure_install_ports_available "$HY2_PORT" "$PANEL_PORT" "$STATS_PORT" "$XRAY_PORT"
-
   NETWORK_INTERFACE="${HY2_INTERFACE:-$(detect_iface)}"
   [ -n "$NETWORK_INTERFACE" ] || die "无法检测默认网卡"
 
-  local default_domain="${PUBLIC_IP//./-}.sslip.io"
-  local users_count custom_domain confirm=""
-  echo
-  echo "[4/6] 账号数量"
-  users_count="${HY2_USERS:-$(prompt_value '要创建几个用户' '5')}"
+  local default_domain
+  default_domain="$(_default_sslip_for_ip "$PUBLIC_IP")"
+  DOMAIN="${HY2_DOMAIN:-$default_domain}"
+  DOMAIN="$(_normalize_domain_input "$DOMAIN")" || die "域名格式错误：$DOMAIN"
+
+  local users_count="${HY2_USERS:-5}"
   [[ "$users_count" =~ ^[1-9][0-9]?$ ]] || die "用户数量必须是 1-99"
 
-  echo
-  echo "[5/6] 套餐流量"
-  prompt_traffic_plan
-
-  echo
-  echo "[6/6] 域名与伪装"
-  custom_domain="${HY2_DOMAIN:-$(prompt_value '面板/订阅域名（没有域名就回车）' "$default_domain")}"
-  DOMAIN="${custom_domain:-$default_domain}"
-  PANEL_USER="${HY2_PANEL_USER:-admin}"
-  PANEL_PASS="${HY2_PANEL_PASS:-$(rand_hex 12)}"
-  PANEL_PATH="${HY2_PANEL_PATH:-hy2-$(rand_hex 12)}"
-  OBFS_PASSWORD="$(rand_hex 16)"
-  echo
-  OBFS_ENABLED="$(prompt_obfs_enabled)"
-  case "$OBFS_ENABLED" in
-    true|false) ;;
-    *) die "混淆开关无效（内部错误，请升级安装脚本）：${OBFS_ENABLED}" ;;
-  esac
+  HY2_NONINTERACTIVE=1 prompt_traffic_plan
+  OBFS_ENABLED="$(HY2_NONINTERACTIVE=1 prompt_obfs_enabled)"
 
   # 端口跳跃默认关闭，老机器升级不受影响；需要时安装完执行 hy2 hop on。
   PORT_HOP_ENABLED=false
@@ -520,6 +703,162 @@ install_stack() {
     ""|0|false|no|off) ;;
     *) die "HY2_PORT_HOP 须为 0/1 或 true/false" ;;
   esac
+
+  if [ -t 0 ] && [ "${HY2_NONINTERACTIVE:-0}" != "1" ]; then
+    local tweak="" new_val="" new_norm=""
+    while true; do
+      echo
+      echo "============================================================"
+      echo " HY2 AIO 快速安装确认（直接回车 = 按推荐默认一键安装）"
+      echo "============================================================"
+      if [ -n "${PUBLIC_IPV6:-}" ]; then
+        echo "  1) 公网 IP     : ${PUBLIC_IP}  +  ${PUBLIC_IPV6}（双栈）"
+      elif [[ "$PUBLIC_IP" == *:* ]]; then
+        echo "  1) 公网 IP     : ${PUBLIC_IP}（纯 IPv6）"
+      else
+        echo "  1) 公网 IP     : ${PUBLIC_IP}（纯 IPv4）"
+      fi
+      echo "  2) 面板域名    : ${DOMAIN}"
+      echo "  3) 代理端口    : HY2 ${HY2_PORT}/UDP · VLESS ${XRAY_PORT}/TCP"
+      echo "  4) 面板端口    : ${PANEL_PORT}/HTTPS（网卡 ${NETWORK_INTERFACE}）"
+      echo "  5) 初始账号    : ${users_count} 个"
+      echo "  6) 套餐流量    : ${TRAFFIC_PLAN_LABEL}"
+      if [ "$OBFS_ENABLED" = "true" ]; then
+        echo "  7) 流量伪装    : 开启 (Salamander)"
+      else
+        echo "  7) 流量伪装    : 关闭"
+      fi
+      if [ "$PORT_HOP_ENABLED" = "true" ]; then
+        echo "  8) 端口跳跃    : 开启 (${PORT_HOP_RANGE}/UDP)"
+      else
+        echo "  8) 端口跳跃    : 关闭（装后可 hy2 hop on）"
+      fi
+      echo "============================================================"
+      read -r -p "按回车开始安装（输入 1-8 修改对应项，输入 q 取消）: " tweak || tweak=""
+      tweak="$(printf '%s' "$tweak" | tr '[:upper:]' '[:lower:]')"
+      case "$tweak" in
+        ""|y|yes)
+          break
+          ;;
+        q|n|no)
+          die "已取消安装"
+          ;;
+        1)
+          old_default_domain="$default_domain"
+          read -r -p "公网 IP（IPv4 或 IPv6）[回车保持 ${PUBLIC_IP}]: " raw_input || raw_input=""
+          if [ -n "$raw_input" ]; then
+            if new_norm="$(_normalize_public_ip "$raw_input" 2>/dev/null)"; then
+              PUBLIC_IP="$new_norm"
+              default_domain="$(_default_sslip_for_ip "$PUBLIC_IP")"
+              if [ "$DOMAIN" = "$old_default_domain" ]; then
+                DOMAIN="$default_domain"
+              fi
+            else
+              warn "IP 格式无效，保留 ${PUBLIC_IP}"
+              continue
+            fi
+          fi
+          if [[ "$PUBLIC_IP" == *:* ]]; then
+            PUBLIC_IPV6=""
+          else
+            read -r -p "附加公网 IPv6（输入 off 清除，回车保持 [${PUBLIC_IPV6:-无}]）: " raw_input || raw_input=""
+            case "$(printf '%s' "$raw_input" | tr '[:upper:]' '[:lower:]')" in
+              "") ;;
+              off|none|clear) PUBLIC_IPV6="" ;;
+              *)
+                if new_norm="$(_normalize_public_ipv6 "$raw_input" 2>/dev/null)"; then
+                  PUBLIC_IPV6="$new_norm"
+                else
+                  warn "IPv6 格式无效，保留 [${PUBLIC_IPV6:-无}]"
+                fi
+                ;;
+            esac
+          fi
+          ;;
+        2)
+          read -r -p "面板/订阅域名（留空恢复 ${default_domain}）: " raw_input || raw_input=""
+          new_val="${raw_input:-$default_domain}"
+          if new_norm="$(_normalize_domain_input "$new_val")"; then
+            DOMAIN="$new_norm"
+          else
+            warn "域名格式错误，保留 ${DOMAIN}"
+          fi
+          ;;
+        3)
+          read -r -p "HY2 代理 UDP 端口 [${HY2_PORT}]: " raw_input || raw_input=""
+          if [ -n "$raw_input" ]; then
+            if [[ "$raw_input" =~ ^[0-9]+$ ]] && [ "$raw_input" -ge 1 ] && [ "$raw_input" -le 65535 ]; then
+              HY2_PORT="$raw_input"
+              XRAY_PORT="$(resolve_xray_port "$HY2_PORT" "$PANEL_PORT")"
+              if [ "$PORT_HOP_ENABLED" = "true" ]; then
+                PORT_HOP_RANGE="$(default_hop_range)"
+              fi
+            else
+              warn "端口必须是 1-65535 的整数"
+            fi
+          fi
+          ;;
+        4)
+          read -r -p "面板 HTTPS 端口 [${PANEL_PORT}]: " raw_input || raw_input=""
+          if [ -n "$raw_input" ]; then
+            if panel_port_is_valid "$raw_input" 2>/dev/null; then
+              PANEL_PORT="$raw_input"
+              XRAY_PORT="$(resolve_xray_port "$HY2_PORT" "$PANEL_PORT")"
+            else
+              warn "面板端口无效（仅支持 1-65535 且禁止 80）"
+            fi
+          fi
+          ;;
+        5)
+          read -r -p "要创建几个用户 [${users_count}]: " raw_input || raw_input=""
+          if [ -n "$raw_input" ]; then
+            if [[ "$raw_input" =~ ^[1-9][0-9]?$ ]]; then
+              users_count="$raw_input"
+            else
+              warn "用户数量必须是 1-99"
+            fi
+          fi
+          ;;
+        6)
+          HY2_NONINTERACTIVE=0 HY2_TOTAL_UNIT="" HY2_TOTAL_VALUE="" HY2_TOTAL_TB="" HY2_TOTAL_BYTES="" prompt_traffic_plan
+          ;;
+        7)
+          if [ "$OBFS_ENABLED" = "true" ]; then
+            OBFS_ENABLED=false
+            log "已切换流量伪装：关闭"
+          else
+            OBFS_ENABLED=true
+            log "已切换流量伪装：开启 (Salamander)"
+          fi
+          ;;
+        8)
+          if [ "$PORT_HOP_ENABLED" = "true" ]; then
+            PORT_HOP_ENABLED=false
+            PORT_HOP_RANGE=""
+            log "已切换端口跳跃：关闭"
+          else
+            PORT_HOP_ENABLED=true
+            PORT_HOP_RANGE="${HY2_PORT_HOP_RANGE:-$(default_hop_range)}"
+            log "已切换端口跳跃：开启 (${PORT_HOP_RANGE}/UDP)"
+          fi
+          ;;
+        *)
+          warn "请输入 1-8、回车开始安装，或 q 取消"
+          ;;
+      esac
+    done
+  fi
+
+  panel_port_is_valid "$PANEL_PORT" \
+    || die "面板端口 ${PANEL_PORT} 无效或不安全；管理面板仅支持 HTTPS，禁止使用 80"
+  validate_port_layout "$PANEL_PORT" "$STATS_PORT"
+  validate_xray_port_layout "$XRAY_PORT" "$PANEL_PORT" "$STATS_PORT"
+  ensure_install_ports_available "$HY2_PORT" "$PANEL_PORT" "$STATS_PORT" "$XRAY_PORT"
+
+  PANEL_USER="${HY2_PANEL_USER:-admin}"
+  PANEL_PASS="${HY2_PANEL_PASS:-$(rand_hex 12)}"
+  PANEL_PATH="${HY2_PANEL_PATH:-hy2-$(rand_hex 12)}"
+  OBFS_PASSWORD="$(rand_hex 16)"
   API_SECRET="$(rand_hex 24)"
   SNI="${HY2_SNI:-www.amazon.sg}"
   BACKUP_RETENTION_DAYS="${HY2_BACKUP_DAYS:-14}"
@@ -544,13 +883,13 @@ install_stack() {
     CLIENT_INSECURE="false"
   fi
 
-  python3 - "$PUBLIC_IP" <<'PYV' || die "公网 IPv4 格式错误：$PUBLIC_IP"
+  python3 - "$PUBLIC_IP" <<'PYV' >/dev/null 2>&1 || die "公网 IP 格式错误：$PUBLIC_IP"
 import ipaddress, sys
 value = ipaddress.ip_address(sys.argv[1])
-assert value.version == 4
+assert value.version in (4, 6)
 PYV
   [[ "$NETWORK_INTERFACE" =~ ^[A-Za-z0-9_.:-]+$ ]] || die "网卡名称格式错误"
-  [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || die "域名格式错误"
+  DOMAIN="$(_normalize_domain_input "$DOMAIN")" || die "域名格式错误：$DOMAIN"
   [[ "$PANEL_USER" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "面板用户名格式错误"
   [[ "$PANEL_PATH" =~ ^[A-Za-z0-9_-]{4,80}$ ]] || die "面板路径格式错误"
   if [ "${#PANEL_PASS}" -lt 8 ] || [ "${#PANEL_PASS}" -gt 128 ]; then
@@ -575,30 +914,7 @@ PYV
   esac
 
   echo
-  echo "------------------------------------------------------------"
-  echo " 即将安装，请确认："
-  echo "  公网 IP     : $PUBLIC_IP"
-  echo "  网卡        : $NETWORK_INTERFACE"
-  echo "  代理 UDP    : $HY2_PORT"
-  if [ "$PORT_HOP_ENABLED" = "true" ]; then
-    echo "  端口跳跃    : $PORT_HOP_RANGE"
-  fi
-  echo "  VLESS TCP   : $XRAY_PORT"
-  echo "  面板 HTTPS  : $PANEL_PORT"
-  echo "  域名        : $DOMAIN"
-  echo "  用户数量    : $users_count"
-  echo "  套餐流量    : ${TRAFFIC_PLAN_LABEL}"
-  echo "  流量伪装    : $OBFS_ENABLED"
-  echo "------------------------------------------------------------"
-  if [ -t 0 ] && [ "${HY2_NONINTERACTIVE:-0}" != "1" ]; then
-    read -r -p "回车开始安装，输入 n 取消: " confirm || true
-    confirm="$(printf '%s' "$confirm" | tr '[:upper:]' '[:lower:]')"
-    case "$confirm" in
-      n|no) die "已取消安装" ;;
-    esac
-  fi
-  echo
-  log "开始安装…"
+  log "[2/5] 写入配置并优化内核（Swap / BBR / UDP 缓冲）…"
 
   # 先写 config.env：后面任何一步失败，都可以 bash hy2.sh repair 续装
   ensure_hysteria_user
@@ -611,7 +927,8 @@ PYV
   cat > "$ENV_FILE" <<EOF
 AIO_VERSION=$AIO_VERSION
 PUBLIC_IP=$PUBLIC_IP
-HY2_PORT=$HY2_PORT
+${PUBLIC_IPV6:+PUBLIC_IPV6=$PUBLIC_IPV6
+}HY2_PORT=$HY2_PORT
 XRAY_PORT=$XRAY_PORT
 PANEL_PORT=$PANEL_PORT
 STATS_PORT=$STATS_PORT
@@ -650,6 +967,7 @@ EOF
   chmod 0640 "$ENV_FILE"
 
   configure_swap_and_kernel
+  log "[3/5] 下载并安装 Hysteria2 / Xray / Caddy…"
   install_hysteria
   install_xray
   ensure_reality_env
@@ -657,6 +975,7 @@ EOF
 
   configure_firewall_v12
 
+  log "[4/5] 生成用户、证书与管理面板…"
   generate_users "$users_count"
   ensure_mode_file
   create_certificate
@@ -700,6 +1019,7 @@ EOF
   # 先装 CLI：后面服务启动失败时 hy2 仍可用（同 repair 的顺序约定）
   install_hy2_cli "${modules_dir}/bin/hy2.sh"
 
+  log "[5/5] 启动服务并检测 HTTPS 可用性…"
   systemctl daemon-reload
   systemctl enable hysteria-server.service hy2-xray.service hy2-aio.service hy2-aio-reload-hysteria.path hy2-aio-reload-xray.path caddy.service >/dev/null
   systemctl restart hysteria-server.service
@@ -717,17 +1037,30 @@ EOF
   write_access_file
   test_https
 
-  local port_suffix=""
+  local port_suffix="" first_sub=""
   [ "${PANEL_PORT:-443}" != "443" ] && port_suffix=":${PANEL_PORT}"
+  first_sub="$(python3 - "$USERS_FILE" "$(url_host "$DOMAIN")" "$port_suffix" <<'PYS' 2>/dev/null || true
+import json, sys
+users = json.load(open(sys.argv[1], encoding="utf-8"))
+for name in sorted(users):
+    tok = str((users[name] or {}).get("token") or "").strip()
+    if tok:
+        print(f"{name}\thttps://{sys.argv[2]}{sys.argv[3]}/s/{tok}")
+        break
+PYS
+)"
 
   echo
   print_welcome_banner
   echo "============================================================"
   echo " 安装完成"
   echo "============================================================"
-  echo "面板地址：https://${DOMAIN}${port_suffix}/${PANEL_PATH}/"
+  echo "面板地址：https://$(url_host "$DOMAIN")${port_suffix}/${PANEL_PATH}/"
   echo "面板账号：${PANEL_USER}"
   echo "面板密码：${PANEL_PASS}"
+  if [ -n "$first_sub" ]; then
+    echo "首个订阅（${first_sub%%$'\t'*}）：${first_sub#*$'\t'}"
+  fi
   echo "以后查看面板账号：hy2 panel"
   echo "账号/订阅：hy2 show"
   echo "            或打开上面的面板复制订阅"
@@ -740,6 +1073,9 @@ EOF
   echo "  hy2 upgrade && hy2 restart  # 升级到最新版并重启"
   echo
   echo "云控制台防火墙请放行：TCP 80、TCP ${PANEL_PORT}、UDP ${HY2_PORT}、TCP ${XRAY_PORT}"
+  if [[ "$PUBLIC_IP" == *:* ]] || [ -n "${PUBLIC_IPV6:-}" ]; then
+    echo "当前已启用 IPv6，请在云安全组确认上述端口已对 ::/0 放行"
+  fi
   if [ "${PORT_HOP_ENABLED:-false}" = "true" ]; then
     echo "端口跳跃已开启，还需额外放行：UDP ${PORT_HOP_RANGE}"
     echo "自检：hy2 hop check；关闭：hy2 hop off"
@@ -758,7 +1094,7 @@ wait_services() {
 }
 
 test_https() {
-  local panel_url="https://${DOMAIN}:${PANEL_PORT}/${PANEL_PATH}/" code=""
+  local panel_url="https://$(url_host "$DOMAIN"):${PANEL_PORT}/${PANEL_PATH}/" code=""
   log "等待 HTTPS 证书与面板可用"
   for _ in $(seq 1 24); do
     code="$(curl -fsS -u "${PANEL_USER}:${PANEL_PASS}" \
@@ -812,11 +1148,27 @@ usage() {
 HY2 AIO v${AIO_VERSION}
 
 用法：
-  bash hy2.sh install          # 安装（需 root）
+  bash hy2.sh install          # 交互式一屏确认安装（回车即按默认值装完）
+  bash hy2.sh install -y       # 全自动安装（无需人工按键）
+  bash hy2.sh install --domain panel.example.com --users 3 --traffic 2tb
   bash hy2.sh repair           # 按本脚本钉死的版本拉取并修复
   bash hy2.sh upgrade          # 拉 GitHub 最新版并修复
   hy2                          # 打开交互菜单
   hy2 upgrade                  # 同上（装好后推荐）
+
+install 快捷参数：
+  -y, --yes, --quick           # 全自动安装（免确认）
+  --ip <IP>                    # 指定公网 IPv4 / IPv6
+  --ipv6 <IPv6>                # 指定双栈附加 IPv6
+  --domain <域名>              # 自定义面板/订阅域名
+  --port <端口>                # Hysteria UDP 端口（默认 8443）
+  --panel-port <端口>          # 面板 HTTPS 端口（默认 443）
+  --users <数量>               # 初始用户数（1-99，默认 5）
+  --traffic <额度>             # 套餐流量（如 500mb / 100gb / 1.5tb / unlimited）
+  --obfs / --no-obfs           # 开启/关闭 Salamander 混淆（默认开）
+  --hop                        # 安装时直接开启端口跳跃
+  --repo <owner/repo>          # 指定 GitHub 仓库（fork 适用）
+  --ref <分支/tag>             # 指定分支或版本 tag
 
 说明：管理命令需要 root。已是 root 直接 hy2；有 sudo 可写 sudo hy2。
 
@@ -859,6 +1211,7 @@ HY2 AIO v${AIO_VERSION}
   hy2 port hy2 8443-9443       # 改 HY2 端口（范围=开启端口跳跃）
   hy2 port vless 2083          # 改 VLESS 端口（端口被干扰时换口）
   hy2 hop interval 30          # 设置跳跃间隔（5-3600 秒）
+  hy2 ipv6 show|auto|off|<IPv6> # 查看或开关双栈 IPv6 支持
   hy2 deps                     # 运行环境自检（缺哪些命令）
   hy2 deps fix                 # 缺什么按发行版自动装什么
   hy2 help|-h|--help|-help
@@ -867,7 +1220,8 @@ HY2 AIO v${AIO_VERSION}
   sudo HY2_NONINTERACTIVE=1 HY2_USERS=5 HY2_TOTAL_TB=1 bash hy2.sh install
 
 可选环境变量：
-  HY2_PUBLIC_IP       手动指定公网 IPv4
+  HY2_PUBLIC_IP       手动指定公网 IP（IPv4 或 IPv6）
+  HY2_PUBLIC_IPV6     手动指定双栈附加公网 IPv6（主 IP 为 IPv4 时生效）
   HY2_INTERFACE       手动指定网卡
   HY2_DOMAIN          自定义域名（必须已解析到服务器）
   HY2_USERS           用户数量，默认 5
@@ -906,6 +1260,24 @@ EOF
 main() {
   local command="${1:-menu}"
   local module_source tmp_dir
+
+  # 安装阶段若带 --repo / --ref，需在下载远程模块前写入 REPO_SLUG / REPO_REF
+  if [ "$command" = "install" ]; then
+    local _prev="" _a=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--repo" ]; then
+        HY2_REPO="$_a"; REPO_SLUG="$_a"; _prev=""; continue
+      elif [ "$_prev" = "--ref" ]; then
+        HY2_REPO_REF="$_a"; REPO_REF="$_a"; _prev=""; continue
+      fi
+      case "$_a" in
+        --repo) _prev="--repo" ;;
+        --ref) _prev="--ref" ;;
+        --repo=*) HY2_REPO="${_a#--repo=}"; REPO_SLUG="$HY2_REPO" ;;
+        --ref=*) HY2_REPO_REF="${_a#--ref=}"; REPO_REF="$HY2_REPO_REF" ;;
+      esac
+    done
+  fi
 
   # upgrade 始终按仓库参数链拉取；开发树的 lib/ 只用于 install/repair/日常命令。
   module_source="$(choose_module_source "$command")"
@@ -961,7 +1333,7 @@ main() {
 
   # 解析命令（入口特有命令在此处理，其余统一走 lib/cli.sh 的 dispatch_cli_command）
   case "$command" in
-    install)    install_stack ;;
+    install)    shift; install_stack "$@" ;;
     repair)     repair_cmd "${2:-${HY2_UPGRADE_BANNER:-0}}" ;;
     upgrade)    repair_cmd 1 ;;   # 升级要连带把内核升到内置默认版本
     *)          dispatch_cli_command "$@" ;;

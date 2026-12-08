@@ -14,6 +14,7 @@ for _cand in (
         sys.path.insert(0, _cand)
 
 from common import (
+    has_ipv6,
     read_env_file as read_env,
     reality_dest,
     resolve_xray_port,
@@ -64,7 +65,7 @@ config = {
     "log": {"loglevel": "warning"},
     "inbounds": [
         {
-            "listen": "0.0.0.0",
+            "listen": "::" if has_ipv6(env) else "0.0.0.0",
             "port": resolve_xray_port(env),
             "protocol": "vless",
             "settings": {

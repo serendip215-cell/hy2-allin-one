@@ -363,9 +363,10 @@ web_dir = os.environ.get("WEB_DIR", "")
 if web_dir and web_dir in text:
     raise SystemExit(0)
 
-domain = os.environ["DOMAIN"]
+domain = os.environ["DOMAIN"].strip()
+bare = domain[1:-1].strip() if domain.startswith("[") and domain.endswith("]") else domain
 port = str(os.environ.get("PANEL_PORT") or "443")
-domain_re = re.escape(domain)
+domain_re = "(?:" + "|".join(dict.fromkeys([re.escape(bare), re.escape(f"[{bare}]")])) + ")"
 port_suffix = rf":{re.escape(port)}" if port else ""
 pattern = re.compile(rf"^{domain_re}(?:{port_suffix})?\s*\{{", re.MULTILINE)
 raise SystemExit(0 if pattern.search(text) else 1)
@@ -399,6 +400,7 @@ write_caddy() {
     export WEB_DIR="$WEB_DIR" AUTH_DIRECTIVE="$auth" SITE_FILE="$site_file"
     env BACKEND_HOST="$BACKEND_HOST" BACKEND_PORT="$BACKEND_PORT" \
     python3 <<'PY'
+import ipaddress
 import os
 import subprocess
 from pathlib import Path
@@ -422,12 +424,21 @@ password_hash = subprocess.check_output(
     text=True,
 ).strip()
 
+host = domain.strip()
+inner = host[1:-1].strip() if host.startswith("[") and host.endswith("]") else host
+try:
+    addr = ipaddress.ip_address(inner)
+    if addr.version == 6:
+        host = f"[{addr}]"
+except ValueError:
+    pass
+
 port = str(port or "443")
 if port == "443":
-    site_addr = domain
+    site_addr = host
 else:
     # Custom panel port: enable Caddy auto HTTPS (same as pre-v1.3.4 behavior).
-    site_addr = f"{domain}:{port}"
+    site_addr = f"{host}:{port}"
 
 content = f"""{site_addr} {{
     encode zstd gzip

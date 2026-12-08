@@ -208,6 +208,7 @@ HY2 AIO v${AIO_VERSION}
   hy2 hop range <起-止>   # 设置端口范围（必须从代理端口起）
   hy2 port show                # 查看 HY2 / VLESS 当前端口
   hy2 hop interval <秒>   # 设置跳跃间隔（5-3600）
+  hy2 ipv6 show|auto|off|<IPv6> # 查看或开关双栈 IPv6 支持
   hy2 deps                # 运行环境自检（缺哪些命令）
   hy2 deps fix            # 缺什么按发行版自动装什么
   hy2 help|-h|--help|-help
@@ -216,7 +217,7 @@ EOF
 
 command="${1:-menu}"
 case "$command" in
-  install)    die "请使用 bash hy2.sh install 安装" ;;
+  install)    die "请使用 bash hy2.sh install（支持 -y 一键安装）" ;;
   repair)     repair_cmd ;;
   upgrade)    die "内部错误：upgrade 应在加载模块前处理" ;;
   *)          dispatch_cli_command "$@" ;;
